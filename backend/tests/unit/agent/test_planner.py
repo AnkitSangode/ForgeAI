@@ -183,3 +183,48 @@ def test_plan_response_rejects_empty_success_criteria():
                 "   ",  # Invalid: whitespace-only criterion
             ],
         )
+
+
+def test_plan_response_defaults_to_repository_only_research():
+    plan = PlanResponse(
+        objective="Fix the authentication bug in the API.",
+        steps=[
+            PlanStep(
+                step_number=1,
+                title="Inspect authentication",
+                description="Inspect the authentication flow and identify the failure.",
+                expected_output="Authentication findings.",
+            )
+        ],
+        success_criteria=["Authentication works correctly."],
+    )
+
+    assert plan.requires_external_research is False
+
+
+def test_plan_response_accepts_external_research_requirement():
+    plan = PlanResponse(
+        objective="Integrate an external payment API.",
+        steps=[
+            PlanStep(
+                step_number=1,
+                title="Inspect payment integration",
+                description="Review the payment integration requirements.",
+                expected_output="Payment integration findings.",
+            )
+        ],
+        success_criteria=["The payment integration works correctly."],
+        requires_external_research=True,
+    )
+
+    assert plan.requires_external_research is True
+
+
+def test_planner_prompt_explains_external_research_decision():
+    prompt = PlannerAgent._build_prompt(
+        task_description="Fix a bug in the existing application.",
+        repository_context="The repository contains the relevant source code.",
+    )
+
+    assert "requires_external_research" in prompt
+    assert "external documentation" in prompt.lower()

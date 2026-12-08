@@ -35,21 +35,25 @@ class FakeGraph:
         self.interrupted = interrupted
         self.invocations = []
 
-    def get_state(self, config):
+    async def aget_state(self, config):
         return SimpleNamespace(
             tasks=[
                 SimpleNamespace(
                     interrupts=[
-                        SimpleNamespace(value={"approval_id": self.approval_id})
+                        SimpleNamespace(
+                            value={"approval_id": self.approval_id}
+                        )
                     ] if self.interrupted else []
                 )
             ]
         )
 
-    def invoke(self, command, config):
+    async def ainvoke(self, command, config):
         self.invocations.append((command, config))
         self.interrupted = False
         return {"status": "approval_granted"}
+
+
 
 
 class FakeAgentRunService:

@@ -1,17 +1,18 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from forgeai.api.runs import router
+from forgeai.api.runs import determine_run_status, router
 from forgeai.application.agent_run_service import AgentRunService
 from forgeai.application.task_service import TaskNotFoundError, TaskService
 from forgeai.domain.agent_run import AgentRun, AgentRunStatus
 from forgeai.infrastructure.session import get_db
+from forgeai.api.dependencies.auth import get_current_user
 
 
 @pytest.fixture
@@ -20,12 +21,22 @@ def app():
     application.include_router(router)
     application.state.graph = MagicMock()
 
+    application.state.graph.aget_state = AsyncMock(
+        return_value=SimpleNamespace(tasks=[])
+    )
+
     return application
 
 
 @pytest.fixture
 def client(app):
     app.dependency_overrides[get_db] = lambda: object()
+
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id=uuid4(),
+        email="test@example.com",
+        is_active=True,
+    )
 
     yield TestClient(app)
 
@@ -85,6 +96,55 @@ def mock_run_service(sample_run, monkeypatch):
 
     return service
 
+@pytest.mark.parametrize(
+    ("result", "expected_status"),
+    [
+        (
+            {"status": "failed"},
+            AgentRunStatus.FAILED,
+        ),
+        (
+            {"status": "review_attempts_exhausted"},
+            AgentRunStatus.FAILED,
+        ),
+        (
+            {
+                "status": "completed",
+                "review": {"decision": "rejected"},
+            },
+            AgentRunStatus.REJECTED,
+        ),
+        (
+            {
+                "status": "rejected",
+                "review": {"decision": "approved"},
+            },
+            AgentRunStatus.REJECTED,
+        ),
+        (
+            {
+                "status": "completed",
+                "review": {"decision": "approved"},
+            },
+            AgentRunStatus.AWAITING_APPROVAL,
+        ),
+        (
+            {"status": "succeeded"},
+            AgentRunStatus.SUCCEEDED,
+        ),
+        (
+            {"status": "unknown"},
+            AgentRunStatus.FAILED,
+        ),
+        (
+            {},
+            AgentRunStatus.FAILED,
+        ),
+    ],
+)
+def test_determine_run_status(result, expected_status):
+    assert determine_run_status(result) == expected_status
+
 
 def test_start_agent_run_success(
     app,
@@ -100,10 +160,12 @@ def test_start_agent_run_success(
         lambda self, task_id: sample_task,
     )
 
-    app.state.graph.invoke.return_value = {
-        "status": "completed",
-        "review": {"decision": "approved"},
-    }
+    app.state.graph.ainvoke = AsyncMock(
+        return_value={
+            "status": "completed",
+            "review": {"decision": "approved"},
+        }
+    )
 
     response = client.post(f"/api/v1/tasks/{sample_task.id}/runs")
 
@@ -114,13 +176,18 @@ def test_start_agent_run_success(
     assert body["id"] == sample_run.id
     assert body["task_id"] == str(sample_task.id)
     assert body["thread_id"] == sample_run.thread_id
-    assert body["status"] == "awaiting_approval"
+    assert body["status"] == "pending"
+
+    assert mock_run_service.update_status.call_args_list == [
+        call(sample_run.id, AgentRunStatus.RUNNING),
+        call(sample_run.id, AgentRunStatus.AWAITING_APPROVAL),
+    ]
 
     mock_run_service.create_run.assert_called_once_with(str(sample_task.id))
 
-    app.state.graph.invoke.assert_called_once()
+    app.state.graph.ainvoke.assert_awaited_once()
 
-    _, kwargs = app.state.graph.invoke.call_args
+    _, kwargs = app.state.graph.ainvoke.await_args
 
     assert kwargs["config"]["configurable"]["thread_id"] == (sample_run.thread_id)
 
@@ -138,15 +205,22 @@ def test_start_agent_run_rejected(
         lambda self, task_id: sample_task,
     )
 
-    app.state.graph.invoke.return_value = {
-        "status": "completed",
-        "review": {"decision": "rejected"},
-    }
+    app.state.graph.ainvoke = AsyncMock(
+        return_value={
+            "status": "completed",
+            "review": {"decision": "rejected"},
+        }
+    )
 
     response = client.post(f"/api/v1/tasks/{sample_task.id}/runs")
 
     assert response.status_code == 201
-    assert response.json()["status"] == "rejected"
+    assert response.json()["status"] == "pending"
+
+    assert mock_run_service.update_status.call_args_list == [
+        call(mock_run_service.create_run.return_value.id, AgentRunStatus.RUNNING),
+        call(mock_run_service.create_run.return_value.id, AgentRunStatus.REJECTED),
+    ]
 
 
 def test_start_agent_run_graph_failure(
@@ -162,20 +236,23 @@ def test_start_agent_run_graph_failure(
         lambda self, task_id: sample_task,
     )
 
-    app.state.graph.invoke.return_value = {
-        "status": "failed",
-        "error": "Repository cloning failed",
-    }
+    app.state.graph.ainvoke = AsyncMock(
+        return_value={
+            "status": "failed",
+            "error": "Repository cloning failed",
+        }
+    )
 
     response = client.post(f"/api/v1/tasks/{sample_task.id}/runs")
 
     assert response.status_code == 201
-    assert response.json()["status"] == "failed"
+    assert response.json()["status"] == "pending"
 
-    assert any(
-        call.args[1] == AgentRunStatus.FAILED
-        for call in mock_run_service.update_status.call_args_list
-    )
+    assert mock_run_service.update_status.call_args_list == [
+        call(mock_run_service.create_run.return_value.id, AgentRunStatus.RUNNING),
+        call(mock_run_service.create_run.return_value.id, AgentRunStatus.FAILED),
+    ]
+
 
 
 def test_start_agent_run_task_not_found(
@@ -225,16 +302,19 @@ def test_start_agent_run_graph_exception(
         lambda self, task_id: sample_task,
     )
 
-    app.state.graph.invoke.side_effect = RuntimeError("Unexpected graph failure")
+    app.state.graph.ainvoke = AsyncMock(
+    side_effect=RuntimeError("Unexpected graph failure")
+    )
 
     response = client.post(f"/api/v1/tasks/{sample_task.id}/runs")
 
-    assert response.status_code == 500
+    assert response.status_code == 201
+    assert response.json()["status"] == "pending"
 
-    assert any(
-        call.args[1] == AgentRunStatus.FAILED
-        for call in mock_run_service.update_status.call_args_list
-    )
+    assert mock_run_service.update_status.call_args_list == [
+    call(mock_run_service.create_run.return_value.id, AgentRunStatus.RUNNING),
+    call(mock_run_service.create_run.return_value.id, AgentRunStatus.FAILED),
+    ]
 
 
 def test_start_agent_run_invalid_task_uuid(client):

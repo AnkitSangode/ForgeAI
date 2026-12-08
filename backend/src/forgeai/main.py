@@ -6,8 +6,8 @@ from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from langgraph.checkpoint.postgres import PostgresSaver
-from psycopg_pool import ConnectionPool
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg_pool import AsyncConnectionPool
 from sqlalchemy.engine import make_url
 
 from forgeai.agent.coder import CoderAgent
@@ -213,7 +213,7 @@ async def lifespan(app: FastAPI):
         .render_as_string(hide_password=False)
     )
 
-    checkpoint_pool = ConnectionPool(
+    checkpoint_pool = AsyncConnectionPool(
         conninfo=conninfo,
         min_size=1,
         max_size=10,
@@ -231,11 +231,11 @@ async def lifespan(app: FastAPI):
 
     try:
         # 1. Open PostgreSQL connection pool.
-        checkpoint_pool.open(wait=True)
+        await checkpoint_pool.open(wait=True)
 
         # 2. Initialize LangGraph PostgreSQL checkpointer.
-        checkpointer = PostgresSaver(checkpoint_pool)
-        checkpointer.setup()
+        checkpointer = AsyncPostgresSaver(checkpoint_pool)
+        await checkpointer.setup()
 
         # 3. Initialize the configured LLM provider.
         if settings.llm_provider == "ollama":
@@ -426,7 +426,7 @@ async def lifespan(app: FastAPI):
                 finally:
                     # 15. Close PostgreSQL and flush tracing.
                     try:
-                        checkpoint_pool.close()
+                        await checkpoint_pool.close()
                     finally:
                         shutdown_tracing()
 

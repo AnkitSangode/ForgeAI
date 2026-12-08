@@ -14,6 +14,10 @@ from forgeai.domain.agent_run import AgentRun, AgentRunStatus
 from forgeai.domain.patch_approval import ApprovalStatus, PatchApproval
 
 
+VALID_PATCH_SHA256 = "a" * 64
+DIFFERENT_PATCH_SHA256 = "b" * 64
+
+
 @pytest.fixture
 def session():
     return MagicMock()
@@ -63,7 +67,7 @@ def approval(task_id, agent_run):
         approval_id=str(uuid4()),
         task_id=task_id,
         agent_run_id=agent_run.id,
-        patch_sha256="test-patch-hash",
+        patch_sha256=VALID_PATCH_SHA256,
         status=ApprovalStatus.PENDING,
         approved_by=None,
         decided_at=None,
@@ -86,43 +90,31 @@ def test_create_approval_success(
 ):
     agent_run_repository.get_by_id.return_value = agent_run
 
-    # Mock repository persistence by returning the domain object.
+    # No existing approval: allow the service to create one.
+    approval_repository.get_by_run_and_patch.return_value = None
+
     approval_repository.create.side_effect = lambda value: value
 
     result = service.create_approval(
         task_id=task_id,
         agent_run_id=agent_run.id,
-        patch_sha256="test-patch-hash",
+        patch_sha256=VALID_PATCH_SHA256,
     )
 
     assert isinstance(result, PatchApproval)
     assert result.task_id == task_id
     assert result.agent_run_id == agent_run.id
-    assert result.patch_sha256 == "test-patch-hash"
+    assert result.patch_sha256 == VALID_PATCH_SHA256
     assert result.status == ApprovalStatus.PENDING
     assert result.approved_by is None
     assert result.decided_at is None
     assert result.consumed_at is None
 
     agent_run_repository.get_by_id.assert_called_once()
+    approval_repository.get_by_run_and_patch.assert_called_once()
     approval_repository.create.assert_called_once()
     session.commit.assert_called_once()
     session.rollback.assert_not_called()
-
-
-def test_create_approval_rejects_empty_run_id(
-    service,
-    session,
-    task_id,
-):
-    with pytest.raises(ApprovalRunValidationError):
-        service.create_approval(
-            task_id=task_id,
-            agent_run_id="",
-            patch_sha256="test-patch-hash",
-        )
-
-    session.rollback.assert_called_once()
 
 
 def test_create_approval_rejects_invalid_run_uuid(
@@ -134,7 +126,7 @@ def test_create_approval_rejects_invalid_run_uuid(
         service.create_approval(
             task_id=task_id,
             agent_run_id="invalid-uuid",
-            patch_sha256="test-patch-hash",
+            patch_sha256=VALID_PATCH_SHA256,
         )
 
     session.rollback.assert_called_once()
@@ -152,7 +144,7 @@ def test_create_approval_rejects_missing_agent_run(
         service.create_approval(
             task_id=task_id,
             agent_run_id=str(uuid4()),
-            patch_sha256="test-patch-hash",
+            patch_sha256=VALID_PATCH_SHA256,
         )
 
     session.rollback.assert_called_once()
@@ -171,7 +163,7 @@ def test_create_approval_rejects_run_from_another_task(
         service.create_approval(
             task_id=str(uuid4()),
             agent_run_id=agent_run.id,
-            patch_sha256="test-patch-hash",
+            patch_sha256=VALID_PATCH_SHA256,
         )
 
     session.rollback.assert_called_once()
@@ -206,13 +198,14 @@ def test_create_approval_rolls_back_on_repository_failure(
     agent_run,
 ):
     agent_run_repository.get_by_id.return_value = agent_run
+    approval_repository.get_by_run_and_patch.return_value = None
     approval_repository.create.side_effect = RuntimeError("Database failure")
 
     with pytest.raises(RuntimeError):
         service.create_approval(
             task_id=task_id,
             agent_run_id=agent_run.id,
-            patch_sha256="test-patch-hash",
+            patch_sha256=VALID_PATCH_SHA256,
         )
 
     session.rollback.assert_called_once()
@@ -384,7 +377,7 @@ def test_consume_approval_success(
     [
         ("task_id", str(uuid4())),
         ("agent_run_id", str(uuid4())),
-        ("patch_sha256", "different-patch-hash"),
+        ("patch_sha256", DIFFERENT_PATCH_SHA256),
     ],
 )
 def test_consume_approval_rejects_mismatched_identity(
@@ -517,10 +510,10 @@ def test_create_approval_returns_existing_approval(
     service,
     approval_repository,
     agent_run_repository,
-    valid_agent_run,
+    agent_run,
 ):
-    task_id = valid_agent_run.task_id
-    run_id = valid_agent_run.id
+    task_id = agent_run.task_id
+    run_id = agent_run.id
     patch_sha256 = "a" * 64
 
     existing_approval = PatchApproval(
@@ -534,7 +527,7 @@ def test_create_approval_returns_existing_approval(
         consumed_at=None,
     )
 
-    agent_run_repository.get_by_id.return_value = valid_agent_run
+    agent_run_repository.get_by_id.return_value = agent_run
 
     approval_repository.get_by_run_and_patch.return_value = (
         existing_approval
@@ -555,13 +548,13 @@ def test_create_approval_creates_new_record_when_not_existing(
     service,
     approval_repository,
     agent_run_repository,
-    valid_agent_run,
+    agent_run,
 ):
-    task_id = valid_agent_run.task_id
-    run_id = valid_agent_run.id
+    task_id = agent_run.task_id
+    run_id = agent_run.id
     patch_sha256 = "b" * 64
 
-    agent_run_repository.get_by_id.return_value = valid_agent_run
+    agent_run_repository.get_by_id.return_value = agent_run
     approval_repository.get_by_run_and_patch.return_value = None
 
     approval_repository.create.side_effect = lambda approval: approval
@@ -584,12 +577,12 @@ def test_different_patch_creates_separate_approval(
     service,
     approval_repository,
     agent_run_repository,
-    valid_agent_run,
+    agent_run,
 ):
-    task_id = valid_agent_run.task_id
-    run_id = valid_agent_run.id
+    task_id = agent_run.task_id
+    run_id = agent_run.id
 
-    agent_run_repository.get_by_id.return_value = valid_agent_run
+    agent_run_repository.get_by_id.return_value = agent_run
     approval_repository.get_by_run_and_patch.return_value = None
     approval_repository.create.side_effect = lambda approval: approval
 

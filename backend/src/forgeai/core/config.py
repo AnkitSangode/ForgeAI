@@ -65,7 +65,7 @@ class Settings(BaseSettings):
     langfuse_enabled: bool = False
     langfuse_public_key: SecretStr | None = None
     langfuse_secret_key: SecretStr | None = None
-    langfuse_base_url: str = "https://cloud.langfuse.com"
+    langfuse_base_url: str 
 
     # GitHub integration
     github_token: SecretStr | None = None

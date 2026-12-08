@@ -1,8 +1,8 @@
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from forgeai.agent.nodes import create_researcher_node
+from forgeai.agent.nodes import create_planner_node, create_researcher_node
 from forgeai.agent.researcher_schema import (
     ResearchFinding,
     ResearchResponse,
@@ -163,3 +163,166 @@ def test_researcher_node_rejects_invalid_plan(
 
     assert result["status"] == "failed"
     mock_researcher_agent.research.assert_not_called()
+
+
+
+@pytest.mark.asyncio
+async def test_researcher_node_skips_mcp_for_repository_only_task(
+    mock_researcher_agent,
+    valid_state,
+    valid_research,
+):
+    mcp_service = MagicMock()
+
+    mock_researcher_agent.research.return_value = valid_research
+
+    node = create_researcher_node(
+        researcher_agent=mock_researcher_agent,
+        mcp_research_service=mcp_service,
+    )
+
+    result = await node(valid_state)
+
+    assert result["status"] == "research_completed"
+    assert result["research"] == valid_research.model_dump(mode="json")
+
+    mock_researcher_agent.research.assert_called_once()
+    mock_researcher_agent.research_with_mcp.assert_not_called()
+    mcp_service.research.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_researcher_node_uses_mcp_for_external_research(
+    mock_researcher_agent,
+    valid_state,
+    valid_plan,
+    valid_research,
+):
+    from forgeai.application.mcp.mcp_research_service import (
+        MCPResearchService,
+    )
+
+    valid_state["plan"] = valid_plan.model_copy(
+        update={"requires_external_research": True}
+    ).model_dump(mode="json")
+
+    mcp_service = MagicMock(spec=MCPResearchService)
+
+    mock_researcher_agent.research_with_mcp = AsyncMock(
+        return_value=valid_research
+    )
+
+    node = create_researcher_node(
+        researcher_agent=mock_researcher_agent,
+        mcp_research_service=mcp_service,
+    )
+
+    result = await node(valid_state)
+
+    assert result["status"] == "research_completed"
+    assert result["research"] == valid_research.model_dump(mode="json")
+
+    mock_researcher_agent.research.assert_not_called()
+    mock_researcher_agent.research_with_mcp.assert_awaited_once()
+
+    call_arguments = mock_researcher_agent.research_with_mcp.call_args.kwargs
+
+    assert call_arguments["mcp_research_service"] is mcp_service
+    assert call_arguments["plan"].requires_external_research is True
+
+
+@pytest.mark.asyncio
+async def test_mcp_researcher_node_skips_failed_workflow(
+    mock_researcher_agent,
+    valid_state,
+):
+    valid_state["status"] = "failed"
+
+    node = create_researcher_node(
+        researcher_agent=mock_researcher_agent,
+        mcp_research_service=MagicMock(),
+    )
+
+    result = await node(valid_state)
+
+    assert result == {}
+    mock_researcher_agent.research.assert_not_called()
+    mock_researcher_agent.research_with_mcp.assert_not_called()
+
+
+
+def test_planner_node_limits_repository_context(valid_plan):
+    planner_agent = MagicMock()
+    planner_agent.generate_plan.return_value = valid_plan
+
+    node = create_planner_node(planner_agent)
+
+    original_content = "A" * 5_000
+    state = {
+        "task_description": "Fix the authentication bug.",
+        "repository_context_files": [
+            {
+                "file_path": "src/auth.py",
+                "content": original_content,
+            }
+        ],
+        "repository_context_status": "available",
+        "repository_context_bytes": 5_000,
+    }
+
+    result = node(state)
+
+    assert result["status"] == "plan_created"
+
+    planner_context = (
+        planner_agent.generate_plan.call_args.kwargs["repository_context"]
+    )
+
+    assert len("A" * 1) == 1
+    assert planner_context.count("A") == 2_000
+    assert "File content truncated" in planner_context
+
+    # The original shared graph state must remain unchanged.
+    assert state["repository_context_files"][0]["content"] == original_content
+
+
+def test_planner_node_respects_total_context_limit(valid_plan):
+    planner_agent = MagicMock()
+    planner_agent.generate_plan.return_value = valid_plan
+
+    node = create_planner_node(planner_agent)
+
+    state = {
+        "task_description": "Inspect the repository.",
+        "repository_context_files": [
+            {
+                "file_path": f"src/file_{index}.py",
+                "content": "A" * 2_000,
+            }
+            for index in range(10)
+        ],
+        "repository_context_status": "available",
+        "repository_context_bytes": 20_000,
+    }
+
+    node(state)
+
+    planner_context = (
+        planner_agent.generate_plan.call_args.kwargs["repository_context"]
+    )
+
+    assert planner_context.count("A") == 8_000
+
+
+def test_planner_node_skips_failed_workflow(valid_plan):
+    planner_agent = MagicMock()
+    node = create_planner_node(planner_agent)
+
+    result = node({
+        "status": "failed",
+        "task_description": "Fix a bug.",
+        "repository_context_files": [],
+    })
+
+    assert result == {}
+    planner_agent.generate_plan.assert_not_called()

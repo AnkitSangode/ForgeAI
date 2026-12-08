@@ -48,9 +48,9 @@ def get_patch_approval_service(
     )
 
 
-def _is_graph_interrupted(graph: Any, config: dict) -> bool:
+async def _is_graph_interrupted(graph: Any, config: dict) -> bool:
     """Return True only when this checkpoint has a pending LangGraph interrupt."""
-    snapshot = graph.get_state(config)
+    snapshot = await graph.aget_state(config)
     return any(task.interrupts for task in snapshot.tasks)
 
 
@@ -94,7 +94,7 @@ def get_approval(
     "/{approval_id}/decision",
     response_model=ApprovalRead,
 )
-def decide_approval(
+async def decide_approval(
     approval_id: UUID,
     payload: ApprovalDecisionRequest,
     request: Request,
@@ -155,8 +155,11 @@ def decide_approval(
         # AWAITING_APPROVAL -> EXECUTING when it claims the execution.
         # Do not resume twice if a prior request already passed the interrupt.
         if run.status == AgentRunStatus.AWAITING_APPROVAL:
-            if _is_graph_interrupted(graph, config):
-                resumed_state = graph.invoke(Command(resume=True), config=config)
+            if await _is_graph_interrupted(graph, config):
+                resumed_state = await graph.ainvoke(
+                        Command(resume=True),
+                        config=config,
+                    )
 
                 # A rejection ends the graph with status='rejected'. Persist
                 # the matching AgentRun terminal status here.

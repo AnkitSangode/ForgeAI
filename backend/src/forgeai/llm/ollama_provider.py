@@ -38,6 +38,7 @@ class OllamaProvider(LLMProvider):
         )
         self._temperature = settings.ollama_temperature
 
+    
     def generate(
         self,
         prompt: str,
@@ -67,16 +68,20 @@ class OllamaProvider(LLMProvider):
                     "Ollama returned an empty response."
                 )
 
+            # Preserve plain text for normal generation.
+            # Convert structured JSON into its validated Pydantic object.
+            parsed_content = content
+
             if response_schema is not None:
                 try:
-                    response_schema.model_validate_json(content)
+                    parsed_content = response_schema.model_validate_json(content)
                 except ValidationError as exc:
                     raise LLMResponseError(
                         "Ollama returned invalid structured output."
                     ) from exc
 
             return LLMResponse(
-                content=content,
+                content=parsed_content,
                 model=response.model or self._model,
                 input_tokens=response.prompt_eval_count,
                 output_tokens=response.eval_count,
@@ -100,6 +105,7 @@ class OllamaProvider(LLMProvider):
             raise LLMProviderError(
                 f"Ollama HTTP error: {exc}"
             ) from exc
+
 
     def generate_with_tools(
         self,

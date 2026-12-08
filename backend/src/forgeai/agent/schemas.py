@@ -16,6 +16,13 @@ class PlanResponse(BaseModel):
     objective: str = Field(min_length=10, max_length=500)
     steps: list[PlanStep] = Field(min_length=1, max_length=8)
     success_criteria: list[str] = Field(min_length=1, max_length=8)
+    requires_external_research: bool = Field(
+        default=False,
+        description=(
+            "Whether this task requires external information beyond "
+            "the supplied repository context."
+        ),
+    )
 
     @model_validator(mode="after")
     def validate_plan(self):

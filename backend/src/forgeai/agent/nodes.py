@@ -1,4 +1,4 @@
-
+import asyncio
 from forgeai.agent.coder import CoderAgent
 from forgeai.agent.coder_schema import CoderResponse
 from forgeai.agent.planner import PlannerAgent
@@ -261,33 +261,60 @@ def create_repository_context_node(
     return build_context_node
 
 
+
 def create_planner_node(planner_agent: PlannerAgent):
     """Create a LangGraph node using an injected PlannerAgent."""
+
+    max_files = 8
+    max_file_chars = 2_000
+    max_total_chars = 8_000
 
     def planner_node(state: ForgeAgentState) -> dict:
         if state.get("status") == "failed":
             return {}
 
         context_parts = []
+        total_chars = 0
+        included_files = 0
 
         for file in state.get("repository_context_files", []):
-            context_parts.append(f"FILE: {file['file_path']}\nCONTENT:\n{file['content']}")
+            if included_files >= max_files:
+                break
+
+            file_path = file.get("file_path", "unknown")
+            content = file.get("content", "")
+
+            remaining_chars = max_total_chars - total_chars
+
+            if remaining_chars <= 0:
+                break
+
+            content_limit = min(max_file_chars, remaining_chars)
+            truncated = len(content) > content_limit
+            content = content[:content_limit]
+
+            section = (
+                f"FILE: {file_path}\n"
+                f"CONTENT:\n{content}"
+            )
+
+            if truncated:
+                section += "\n[File content truncated for Planner context.]"
+
+            context_parts.append(section)
+            total_chars += len(content)
+            included_files += 1
 
         repository_context = "\n\n".join(context_parts)
 
-        context_status = state.get(
-            "repository_context_status",
-            "unavailable",
-        )
-
         repository_context = (
-            f"Repository context status: {context_status}\n"
+            f"Repository context status: "
+            f"{state.get('repository_context_status', 'unavailable')}\n"
             f"Repository context bytes: "
             f"{state.get('repository_context_bytes', 0)}\n"
-            f"Skipped files: "
-            f"{state.get('repository_context_skipped_files', [])}\n"
-            f"Context errors: "
-            f"{state.get('repository_context_errors', [])}\n\n"
+            f"Files included for planning: {included_files}\n"
+            f"Files skipped during context building: "
+            f"{state.get('repository_context_skipped_files', [])}\n\n"
             f"{repository_context}"
         )
 
@@ -310,6 +337,7 @@ def create_planner_node(planner_agent: PlannerAgent):
             }
 
     return planner_node
+
 
 
 
@@ -405,7 +433,7 @@ def create_researcher_node(
 
         return researcher_node
 
-    # MCP-enabled asynchronous mode.
+        # MCP-enabled asynchronous mode.
     async def researcher_node(state: ForgeAgentState) -> dict:
         validated, error_result = validate_research_input(state)
 
@@ -417,12 +445,28 @@ def create_researcher_node(
 
         plan, repository_context_files = validated
 
-        # Create a new budget for every agent run.
-        budget = MCPToolExecutionBudget(
-            max_calls=mcp_max_tool_calls,
-        )
-
         try:
+            if not plan.requires_external_research:
+                # Repository-only research: keep synchronous LLM work
+                # off the asynchronous event loop.
+                research = await asyncio.to_thread(
+                    researcher_agent.research,
+                    task_description=state["task_description"],
+                    plan=plan,
+                    repository_context_files=repository_context_files,
+                )
+
+                return {
+                    "research": research.model_dump(mode="json"),
+                    "status": "research_completed",
+                    "error": "",
+                }
+
+            # External research: use MCP with a task-scoped budget.
+            budget = MCPToolExecutionBudget(
+                max_calls=mcp_max_tool_calls,
+            )
+
             research = await researcher_agent.research_with_mcp(
                 task_description=state["task_description"],
                 plan=plan,
@@ -437,10 +481,10 @@ def create_researcher_node(
                 "error": "",
             }
 
-        except (LLMError, ValueError) as error:
+        except (LLMError, ValueError, RuntimeError, TypeError) as error:
             return {
                 "status": "failed",
-                "error": f"Researcher MCP execution failed: {error}",
+                "error": f"Researcher execution failed: {error}",
             }
 
     return researcher_node

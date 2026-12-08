@@ -109,6 +109,17 @@ class ResearcherAgent:
             external_research=external_research,
         )
 
+        print(
+            "[RESEARCHER DIAGNOSTICS]",
+            {
+                "file_count": len(repository_files),
+                "repository_chars": sum(
+                    len(content) for content in repository_files.values()
+                ),
+                "prompt_chars": len(prompt),
+            },
+        )
+
         # 4. LLMService uses a synchronous provider.
         # Run it outside the event loop.
         response = await asyncio.to_thread(

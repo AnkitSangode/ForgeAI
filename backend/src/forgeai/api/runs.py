@@ -87,10 +87,10 @@ def determine_run_status(result: dict) -> AgentRunStatus:
     return AgentRunStatus.FAILED
 
 
-def is_graph_interrupted(graph, config: dict) -> bool:
+async def is_graph_interrupted(graph, config: dict) -> bool:
     """Check whether LangGraph is currently paused by an interrupt."""
 
-    snapshot = graph.get_state(config)
+    snapshot = await graph.aget_state(config)
 
     return any(
         task.interrupts
@@ -98,7 +98,8 @@ def is_graph_interrupted(graph, config: dict) -> bool:
     )
 
 
-def execute_agent_run(
+
+async def execute_agent_run(
     graph,
     telemetry,
     task_id: str,
@@ -111,6 +112,7 @@ def execute_agent_run(
     with SessionLocal() as session:
         service = AgentRunService(session)
         service.update_status(run_id, AgentRunStatus.RUNNING)
+
         initial_state = {
             "task_id": task_id,
             "agent_run_id": run_id,
@@ -118,32 +120,43 @@ def execute_agent_run(
             "repository_url": repository_url,
         }
         config = {"configurable": {"thread_id": thread_id}}
+
         try:
             if telemetry is not None:
                 with telemetry.span(
                     name="forgeai.agent_run",
-                    input_data={"operation": "graph.invoke"},
+                    input_data={"operation": "graph.ainvoke"},
                     metadata={
                         "task_id": task_id,
                         "agent_run_id": run_id,
                         "thread_id": thread_id,
                     },
                 ) as observation:
-                    result = graph.invoke(initial_state, config=config)
+                    result = await graph.ainvoke(
+                        initial_state,
+                        config=config,
+                    )
                     final_status = (
                         AgentRunStatus.AWAITING_APPROVAL
-                        if is_graph_interrupted(graph, config)
+                        if await is_graph_interrupted(graph, config)
                         else determine_run_status(result)
                     )
-                    observation.update(output={"status": final_status.value})
+                    observation.update(
+                        output={"status": final_status.value}
+                    )
             else:
-                result = graph.invoke(initial_state, config=config)
+                result = await graph.ainvoke(
+                    initial_state,
+                    config=config,
+                )
                 final_status = (
                     AgentRunStatus.AWAITING_APPROVAL
-                    if is_graph_interrupted(graph, config)
+                    if await is_graph_interrupted(graph, config)
                     else determine_run_status(result)
                 )
+
             service.update_status(run_id, final_status)
+
         except Exception:
             logger.exception(
                 "Agent execution failed. run_id=%s task_id=%s",
@@ -153,7 +166,10 @@ def execute_agent_run(
             try:
                 service.update_status(run_id, AgentRunStatus.FAILED)
             except Exception:
-                logger.exception("Failed to persist failed run status. run_id=%s", run_id)
+                logger.exception(
+                    "Failed to persist failed run status. run_id=%s",
+                    run_id,
+                )
 
 
 @router.post(

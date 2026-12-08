@@ -60,7 +60,7 @@ def test_token_signed_with_wrong_secret_is_rejected(test_settings):
     token = security.create_access_token(user_id)
 
     class WrongSettings:
-        jwt_secret_key = SecretStr("a-different-test-secret")
+        jwt_secret_key = SecretStr("a-different-test-secret-key-with-32-bytes-minimum")
         jwt_algorithm = "HS256"
         access_token_expire_minutes = 30
 
