@@ -9,8 +9,8 @@ from forgeai.services.repository_file_read_result import (
 )
 from forgeai.services.repository_file_reader import RepositoryFileReader
 
-MAX_CONTEXT_FILES = 20
-MAX_CONTEXT_BYTES = 500 * 1024
+MAX_CONTEXT_FILES = 8
+MAX_CONTEXT_BYTES = 12 * 1024
 
 
 class RepositoryFileReaderProtocol(Protocol):
@@ -73,8 +73,8 @@ class RepositoryContextBuilder:
             content_bytes = len(content.encode("utf-8"))
 
             if total_bytes + content_bytes > self.max_context_bytes:
-                skipped_files.extend(file_paths[index:])
-                break
+                skipped_files.append(file_path)
+                continue
 
             if result.sha256 is None:
                 skipped_files.append(file_path)

@@ -1,4 +1,3 @@
-
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
@@ -225,8 +224,8 @@ class AgentRunService:
                     continue
 
                 if (
-                    run.lease_expires_at is None
-                    or run.lease_expires_at > recovery_time
+                    run.lease_expires_at is not None
+                    and run.lease_expires_at > recovery_time
                 ):
                     continue
 
@@ -243,6 +242,73 @@ class AgentRunService:
                 recovered_count += 1
 
             return recovered_count
+
+        except Exception:
+            self.session.rollback()
+            raise
+
+    def fail_runs_for_owner(
+        self,
+        lease_owner: str,
+        now: datetime | None = None,
+    ) -> int:
+        """Mark active runs owned by a shutting-down process as failed."""
+        if not lease_owner:
+            return 0
+
+        failure_time = now or datetime.now(UTC)
+        failed_count = 0
+        offset = 0
+        batch_size = 100
+
+        try:
+            while True:
+                batch = self.repository.list(
+                    offset=offset,
+                    limit=batch_size,
+                )
+                if not batch:
+                    break
+
+                for candidate in batch:
+                    if candidate.lease_owner != lease_owner:
+                        continue
+                    if candidate.status not in {
+                        AgentRunStatus.PENDING,
+                        AgentRunStatus.RUNNING,
+                        AgentRunStatus.EXECUTING,
+                    }:
+                        continue
+
+                    run = self.repository.get_by_id_for_update(
+                        UUID(candidate.id)
+                    )
+                    if run is None or run.lease_owner != lease_owner:
+                        continue
+                    if run.status not in {
+                        AgentRunStatus.PENDING,
+                        AgentRunStatus.RUNNING,
+                        AgentRunStatus.EXECUTING,
+                    }:
+                        continue
+
+                    failed_run = replace(
+                        run,
+                        status=AgentRunStatus.FAILED,
+                        updated_at=failure_time,
+                        lease_owner=None,
+                        lease_expires_at=None,
+                    )
+
+                    self.repository.update(failed_run)
+                    self.session.commit()
+                    failed_count += 1
+
+                if len(batch) < batch_size:
+                    break
+                offset += batch_size
+
+            return failed_count
 
         except Exception:
             self.session.rollback()

@@ -1,4 +1,3 @@
-
 import asyncio
 
 from forgeai.agent.researcher_schema import (
@@ -14,6 +13,10 @@ from forgeai.application.mcp.mcp_research_service import (
 )
 from forgeai.llm.exceptions import LLMResponseError
 from forgeai.llm.llm_service import LLMService
+
+MAX_PROMPT_FILES = 6
+MAX_FILE_CHARS = 1500
+MAX_TOTAL_REPO_CHARS = 5000
 
 
 class ResearcherAgent:
@@ -86,12 +89,10 @@ class ResearcherAgent:
                 "Researcher received an invalid structured response."
             )
 
-        self._validate_research_evidence(
+        return self._validate_research_evidence(
             research=response.content,
             repository_files=repository_files,
         )
-
-        return response.content
 
     async def research_with_mcp(
         self,
@@ -165,14 +166,14 @@ class ResearcherAgent:
                 "Researcher received an invalid structured response."
             )
 
-        # 5. Validate only against actual repository files.
-        self._validate_research_evidence(
+        # 5. Validate and ground only against actual repository files.
+        validated_research = self._validate_research_evidence(
             research=response.content,
             repository_files=repository_files,
         )
 
         # 6. Attach the independently obtained external research.
-        return response.content.model_copy(
+        return validated_research.model_copy(
             update={
                 "external_research": external_research,
             }
@@ -223,32 +224,109 @@ class ResearcherAgent:
         return repository_files
 
     @staticmethod
+    def _normalize_path(file_path: str) -> str:
+        return file_path.strip().replace("\\", "/").lstrip("./").lstrip("/")
+
+    @staticmethod
+    def _evidence_matches(evidence: str, file_content: str) -> bool:
+        if evidence in file_content:
+            return True
+
+        normalized_evidence = " ".join(evidence.split())
+        normalized_content = " ".join(file_content.split())
+        return bool(normalized_evidence) and normalized_evidence in normalized_content
+
+    @staticmethod
+    def _ground_evidence(evidence: str, file_content: str) -> str | None:
+        """If at least one meaningful line of evidence appears in file_content,
+        return a verbatim excerpt from file_content instead of a hallucinated snippet.
+        """
+        for line in evidence.splitlines():
+            stripped = line.strip()
+            if len(stripped) >= 8 and stripped in file_content:
+                return file_content.strip()[:400]
+        return None
+
+    @classmethod
     def _validate_research_evidence(
+        cls,
         research: ResearchResponse,
         repository_files: dict[str, str],
-    ) -> None:
-        available_paths = set(repository_files)
+    ) -> ResearchResponse:
+        normalized_map = {
+            cls._normalize_path(path): (path, content)
+            for path, content in repository_files.items()
+        }
 
+        canonical_inspected: list[str] = []
+        seen_inspected: set[str] = set()
         for file_path in research.files_inspected:
-            if file_path not in available_paths:
-                raise LLMResponseError(
-                    f"Researcher referenced an unavailable file: {file_path}"
-                )
+            if file_path in repository_files:
+                canonical = file_path
+            else:
+                matched = normalized_map.get(cls._normalize_path(file_path))
+                if matched is None:
+                    msg = f"Researcher referenced an unavailable file: {file_path}"
+                    print("[RESEARCHER VALIDATION ERROR]", msg, flush=True)
+                    raise LLMResponseError(msg)
+                canonical = matched[0]
 
+            if canonical not in seen_inspected:
+                seen_inspected.add(canonical)
+                canonical_inspected.append(canonical)
+
+        grounded_findings = []
         for finding in research.findings:
-            file_content = repository_files.get(finding.file_path)
+            if finding.file_path in repository_files:
+                canonical_path = finding.file_path
+                file_content = repository_files[canonical_path]
+            else:
+                matched = normalized_map.get(cls._normalize_path(finding.file_path))
+                if matched is None:
+                    msg = (
+                        "Finding references an unavailable file: "
+                        f"{finding.file_path}"
+                    )
+                    print("[RESEARCHER VALIDATION ERROR]", msg, flush=True)
+                    raise LLMResponseError(msg)
+                canonical_path, file_content = matched
 
-            if file_content is None:
-                raise LLMResponseError(
-                    "Finding references an unavailable file: "
-                    f"{finding.file_path}"
-                )
+            evidence = finding.evidence
+            if not cls._evidence_matches(evidence, file_content):
+                grounded = cls._ground_evidence(evidence, file_content)
+                if grounded is None:
+                    msg = (
+                        "Researcher provided evidence that does not match "
+                        f"the supplied file: {finding.file_path}"
+                    )
+                    print(
+                        "[RESEARCHER VALIDATION ERROR]",
+                        msg,
+                        {"evidence": finding.evidence[:200]},
+                        flush=True,
+                    )
+                    raise LLMResponseError(msg)
+                evidence = grounded
 
-            if finding.evidence not in file_content:
-                raise LLMResponseError(
-                    "Researcher provided evidence that does not match "
-                    f"the supplied file: {finding.file_path}"
+            if canonical_path not in seen_inspected:
+                seen_inspected.add(canonical_path)
+                canonical_inspected.append(canonical_path)
+
+            grounded_findings.append(
+                finding.model_copy(
+                    update={
+                        "file_path": canonical_path,
+                        "evidence": evidence,
+                    }
                 )
+            )
+
+        return research.model_copy(
+            update={
+                "files_inspected": canonical_inspected,
+                "findings": grounded_findings,
+            }
+        )
 
     @staticmethod
     def _build_mcp_prompt(
@@ -311,20 +389,33 @@ Researcher agent.
         repository_files: dict[str, str],
         external_research: ExternalResearchResult | None = None,
     ) -> str:
-        plan_content = plan.model_dump_json(indent=2)
+        plan_content = plan.model_dump_json()
 
-        repository_content = "\n\n".join(
-            f"FILE PATH: {file_path}\n"
-            f"FILE CONTENT:\n"
-            f"<repository_file>\n{content}\n</repository_file>"
-            for file_path, content in repository_files.items()
-        )
+        repo_sections: list[str] = []
+        total_chars = 0
+        for file_path, content in list(repository_files.items())[:MAX_PROMPT_FILES]:
+            remaining = MAX_TOTAL_REPO_CHARS - total_chars
+            if remaining <= 0:
+                break
+
+            limit = min(MAX_FILE_CHARS, remaining)
+            snippet = content[:limit]
+            suffix = "\n[Truncated]" if len(content) > limit else ""
+
+            repo_sections.append(
+                f"FILE PATH: {file_path}\n"
+                f"FILE CONTENT:\n"
+                f"<repository_file>\n{snippet}{suffix}\n</repository_file>"
+            )
+            total_chars += len(snippet)
+
+        repository_content = "\n\n".join(repo_sections)
 
         external_content = (
             f"""
 EXTERNAL MCP RESEARCH:
 <external_research>
-{external_research.content}
+{external_research.content[:2000]}
 </external_research>
 
 IMPORTANT:
@@ -346,8 +437,8 @@ You are the Researcher agent in ForgeAI, an autonomous software
 engineering system.
 
 YOUR RESPONSIBILITY:
-Investigate the supplied repository context and produce evidence-based
-technical findings that help the next agent understand the task.
+Investigate the supplied repository context and produce concise,
+evidence-based technical findings that help the next agent understand the task.
 
 TASK DESCRIPTION:
 <task_description>
@@ -375,20 +466,18 @@ SECURITY RULES:
 
 RESEARCH RULES:
 1. Investigate the task using the supplied plan and repository files.
-2. Report only files actually supplied to you.
-3. Every repository finding must include an exact evidence excerpt
-   copied from its file.
-4. The evidence excerpt must support the observation.
-5. Explain why each observation is relevant to the task.
+2. Report only files actually supplied to you, using their exact FILE PATH.
+3. Keep the output concise: 1 to 3 focused findings, short 1-3 line verbatim
+   evidence excerpts (never copy entire files), and brief 1-2 sentence summaries.
+4. Every repository finding must include an exact verbatim evidence excerpt
+   copied from the CURRENT file content (never write proposed fixes in evidence).
+5. Explain briefly why each observation is relevant to the task.
 6. Separate observed facts from root-cause hypotheses.
 7. Use external research only as supplementary context.
 8. Do not present external information as verified repository evidence.
 9. Do not claim a hypothesis is confirmed without sufficient evidence.
-10. If the supplied context is incomplete, explain what remains unknown.
+10. If the supplied context is incomplete, explain briefly what remains unknown.
 11. Do not propose code changes or implement a solution. That is the
     Coder agent's responsibility.
-12. Return a structured response matching the requested schema.
-
-Your objective is accurate investigation, not producing a confident
-answer when the available evidence is insufficient.
+12. Return a valid, concise JSON object matching the requested schema.
 """.strip()

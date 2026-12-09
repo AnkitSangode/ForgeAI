@@ -135,7 +135,7 @@ class PatchValidator:
         A timestamp after a tab is ignored.
         """
 
-        header = header.split("\t", maxsplit=1)[0]
+        header = header.split("\t", maxsplit=1)[0].strip()
 
         if not header:
             raise PatchValidationError("Unified diff contains an empty file header.")

@@ -1,4 +1,5 @@
-
+import asyncio
+import logging
 import os
 import sys
 from contextlib import asynccontextmanager
@@ -69,6 +70,8 @@ from forgeai.services.repository_context_result import (
 )
 from forgeai.telemetry.langfuse_client import LangfuseTelemetry
 from forgeai.telemetry.opentelemetry import configure_tracing, shutdown_tracing
+
+logger = logging.getLogger(__name__)
 
 settings = get_settings()
 configure_tracing(settings)
@@ -171,27 +174,49 @@ def build_mcp_policy() -> MCPToolPolicy:
     )
 
 
+async def periodic_lease_recovery(interval_seconds: int = 30) -> None:
+    """Periodically recover agent runs whose execution leases have expired."""
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            with SessionLocal() as session:
+                recovered_count = AgentRunService(
+                    session
+                ).recover_expired_leases()
+            if recovered_count:
+                print(
+                    f"[RUN RECOVERY] Recovered {recovered_count} expired runs.",
+                    flush=True,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Periodic lease recovery failed.")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """
     Manage long-lived application resources.
 
     Startup:
-    - Initialize PostgreSQL checkpoint connection pool.
-    - Initialize LangGraph PostgreSQL checkpointer.
-    - Initialize Langfuse telemetry.
-    - Construct shared LLM and agent dependencies.
-    - Start trusted MCP servers when enabled.
-    - Construct GitHub integration when configured.
-    - Construct E2B sandbox provider.
-    - Compile the agent graph.
+- Initialize PostgreSQL checkpoint connection pool.
+- Initialize LangGraph PostgreSQL checkpointer.
+- Initialize Langfuse telemetry.
+- Construct shared LLM and agent dependencies.
+- Start trusted MCP servers when enabled.
+- Construct GitHub integration when configured.
+- Construct E2B sandbox provider.
+- Compile the agent graph.
+- Start periodic expired-lease recovery.
 
     Shutdown:
-    - Disconnect MCP servers.
-    - Close the GitHub HTTP client.
-    - Flush Langfuse telemetry.
-    - Close the checkpoint connection pool.
-    - Flush OpenTelemetry tracing.
+- Stop periodic lease recovery and fail active runs owned by this process.
+- Disconnect MCP servers.
+- Close the GitHub HTTP client.
+- Flush Langfuse telemetry.
+- Close the checkpoint connection pool.
+- Flush OpenTelemetry tracing.
     """
 
     if settings.e2b_api_key is None:
@@ -217,6 +242,8 @@ async def lifespan(app: FastAPI):
     mcp_client_manager = None
     telemetry = None
     github_client = None
+    agent_run_lease_owner = None
+    lease_recovery_task = None
 
     # GitHub is optional. The rest of ForgeAI can start without it.
     app.state.github_service = None
@@ -398,6 +425,11 @@ async def lifespan(app: FastAPI):
             f"[RUN RECOVERY] Recovered {recovered_count} expired runs.",
             flush=True,
         )
+
+        lease_recovery_task = asyncio.create_task(
+            periodic_lease_recovery(interval_seconds=30)
+        )
+
         # 12. Expose application resources.
         app.state.graph = graph
 
@@ -414,7 +446,32 @@ async def lifespan(app: FastAPI):
         yield
 
     finally:
-        # 12. Disconnect MCP servers before closing application resources.
+        # 12a. Stop periodic lease recovery.
+        if lease_recovery_task is not None:
+            lease_recovery_task.cancel()
+            await asyncio.gather(
+                lease_recovery_task,
+                return_exceptions=True,
+            )
+
+        # 12b. Fail any active runs still owned by this process.
+        if agent_run_lease_owner is not None:
+            try:
+                with SessionLocal() as session:
+                    failed_count = AgentRunService(
+                        session
+                    ).fail_runs_for_owner(agent_run_lease_owner)
+                if failed_count:
+                    print(
+                        f"[RUN RECOVERY] Marked {failed_count} in-flight runs as failed on shutdown.",
+                        flush=True,
+                    )
+            except Exception:
+                logger.exception(
+                    "Failed to clean up in-flight runs during shutdown."
+                )
+
+        # 12c. Disconnect MCP servers before closing application resources.
         try:
             if mcp_connection_service is not None:
                 await mcp_connection_service.disconnect_all()

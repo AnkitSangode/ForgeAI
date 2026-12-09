@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -37,8 +36,17 @@ class OllamaProvider(LLMProvider):
             timeout=settings.ollama_timeout,
         )
         self._temperature = settings.ollama_temperature
+        self._num_ctx = getattr(settings, "ollama_num_ctx", 8192)
+        self._num_predict = getattr(settings, "ollama_num_predict", 2048)
 
-    
+    def _build_options(self) -> dict:
+        return {
+            "temperature": self._temperature,
+            "num_ctx": self._num_ctx,
+            "num_predict": self._num_predict,
+            "repeat_penalty": 1.15,
+        }
+
     def generate(
         self,
         prompt: str,
@@ -52,7 +60,7 @@ class OllamaProvider(LLMProvider):
         kwargs: dict = {
             "model": self._model,
             "messages": [{"role": "user", "content": prompt}],
-            "options": {"temperature": self._temperature},
+            "options": self._build_options(),
         }
 
         if response_schema is not None:
@@ -105,7 +113,6 @@ class OllamaProvider(LLMProvider):
             raise LLMProviderError(
                 f"Ollama HTTP error: {exc}"
             ) from exc
-
 
     def generate_with_tools(
         self,
@@ -166,7 +173,7 @@ class OllamaProvider(LLMProvider):
                 model=self._model,
                 messages=ollama_messages,
                 tools=ollama_tools,
-                options={"temperature": self._temperature},
+                options=self._build_options(),
             )
 
             content = response.message.content or ""

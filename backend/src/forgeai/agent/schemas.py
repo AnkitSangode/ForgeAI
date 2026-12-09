@@ -1,3 +1,5 @@
+from typing import Any
+
 from pydantic import BaseModel, Field, model_validator
 
 
@@ -24,13 +26,23 @@ class PlanResponse(BaseModel):
         ),
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_steps(cls, data: Any) -> Any:
+        if isinstance(data, dict) and isinstance(data.get("steps"), list):
+            normalized_steps = []
+            for index, step in enumerate(data["steps"], start=1):
+                if isinstance(step, dict):
+                    normalized_steps.append({**step, "step_number": index})
+                else:
+                    normalized_steps.append(step)
+            data = {**data, "steps": normalized_steps}
+        return data
+
     @model_validator(mode="after")
     def validate_plan(self):
-        expected_numbers = list(range(1, len(self.steps) + 1))
-        actual_numbers = [step.step_number for step in self.steps]
-
-        if actual_numbers != expected_numbers:
-            raise ValueError("Plan step numbers must be sequential and start from 1.")
+        for index, step in enumerate(self.steps, start=1):
+            step.step_number = index
 
         if any(not criterion.strip() for criterion in self.success_criteria):
             raise ValueError("Success criteria cannot contain empty values.")

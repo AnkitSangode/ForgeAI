@@ -1,4 +1,3 @@
-
 from functools import lru_cache
 from typing import Literal
 
@@ -30,7 +29,9 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5:1.5b"
     ollama_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
-    ollama_timeout: float = Field(default=120.0, gt=0)
+    ollama_timeout: float = Field(default=300.0, gt=0)
+    ollama_num_ctx: int = Field(default=8192, ge=1024)
+    ollama_num_predict: int = Field(default=2048, ge=128)
 
     # E2B sandbox configuration
     e2b_api_key: SecretStr | None = None
@@ -65,7 +66,7 @@ class Settings(BaseSettings):
     langfuse_enabled: bool = False
     langfuse_public_key: SecretStr | None = None
     langfuse_secret_key: SecretStr | None = None
-    langfuse_base_url: str 
+    langfuse_base_url: str
 
     # GitHub integration
     github_token: SecretStr | None = None

@@ -1,4 +1,3 @@
-
 import asyncio
 import logging
 from typing import Annotated
@@ -100,6 +99,8 @@ async def is_graph_interrupted(graph, config: dict) -> bool:
 
 class ExecutionLeaseLostError(RuntimeError):
     """Raised when an agent run can no longer renew its execution lease."""
+
+
 async def execute_agent_run(
     graph,
     telemetry,
@@ -124,6 +125,17 @@ async def execute_agent_run(
             "Could not acquire execution lease. run_id=%s",
             run_id,
         )
+        try:
+            with SessionLocal() as session:
+                AgentRunService(session).update_status(
+                    run_id,
+                    AgentRunStatus.FAILED,
+                )
+        except Exception:
+            logger.exception(
+                "Failed to persist failed run status after lease acquisition failure. run_id=%s",
+                run_id,
+            )
         return
 
     initial_state = {

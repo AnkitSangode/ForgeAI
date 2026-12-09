@@ -1,4 +1,6 @@
 import asyncio
+import posixpath
+import re
 
 from forgeai.agent.coder import CoderAgent
 from forgeai.agent.coder_schema import CoderResponse
@@ -41,6 +43,57 @@ from forgeai.services.sandbox_repository_file_reader import (
 from forgeai.services.session_bound_repository_file_reader import (
     SessionBoundRepositoryFileReader,
 )
+
+
+def _prioritize_repository_files(
+    repository_files: list[str],
+    task_description: str,
+) -> list[str]:
+    """Order repository files so task-referenced and sibling files are read first."""
+
+    if not repository_files or not task_description:
+        return repository_files
+
+    description_lower = task_description.lower().replace("\\", "/")
+
+    # Identify files explicitly mentioned in the task description and their directories.
+    mentioned_dirs: set[str] = set()
+    for file_path in repository_files:
+        normalized = file_path.replace("\\", "/").lower()
+        if normalized in description_lower:
+            parent_dir = posixpath.dirname(normalized)
+            if parent_dir:
+                mentioned_dirs.add(parent_dir)
+
+    # Extract meaningful tokens (e.g., BUG-001, safe_divide, solution.py).
+    tokens = {
+        token
+        for token in re.findall(r"[a-z0-9_.-]{4,}", description_lower)
+        if token not in {"this", "that", "with", "from", "when", "must", "return", "file", "task", "main"}
+    }
+
+    def sort_key(item: tuple[int, str]) -> tuple[int, int]:
+        index, file_path = item
+        normalized = file_path.replace("\\", "/").lower()
+
+        if normalized in description_lower:
+            return (0, index)
+
+        if any(
+            normalized.startswith(f"{directory}/")
+            for directory in mentioned_dirs
+        ):
+            return (1, index)
+
+        if any(token in normalized for token in tokens):
+            return (2, index)
+
+        return (3, index)
+
+    return [
+        file_path
+        for _, file_path in sorted(enumerate(repository_files), key=sort_key)
+    ]
 
 
 def get_sandbox_session(
@@ -205,7 +258,10 @@ def create_repository_context_node(
                 "repository_path",
                 "repository",
             )
-            repository_files = state.get("repository_files", [])
+            repository_files = _prioritize_repository_files(
+                repository_files=state.get("repository_files", []),
+                task_description=state.get("task_description", ""),
+            )
 
             session_reader = SessionBoundRepositoryFileReader(
                 sandbox_reader=sandbox_reader,
@@ -260,7 +316,6 @@ def create_repository_context_node(
             }
 
     return build_context_node
-
 
 
 def create_planner_node(planner_agent: PlannerAgent):
@@ -346,8 +401,6 @@ def create_planner_node(planner_agent: PlannerAgent):
             }
 
     return planner_node
-
-
 
 
 def create_researcher_node(
@@ -442,7 +495,7 @@ def create_researcher_node(
 
         return researcher_node
 
-        # MCP-enabled asynchronous mode.
+    # MCP-enabled asynchronous mode.
     async def researcher_node(state: ForgeAgentState) -> dict:
         validated, error_result = validate_research_input(state)
 
@@ -497,7 +550,6 @@ def create_researcher_node(
             }
 
     return researcher_node
-
 
 
 def create_coder_node(coder_agent: CoderAgent):
@@ -651,13 +703,64 @@ def create_reviewer_node(reviewer_agent: ReviewerAgent):
     return reviewer_node
 
 
+_ALLOWED_PYTEST_FLAGS = {
+    "-q",
+    "-v",
+    "-x",
+    "--maxfail=1",
+    "--disable-warnings",
+    "--tb=short",
+    "--strict-markers",
+}
+_TEST_PATH_RE = re.compile(r"^tests/[A-Za-z0-9_./-]*(?:\.py)?$")
+
+
+def _normalize_tests_to_run(
+    raw_commands: list[str],
+    inspected_paths: set[str],
+) -> list[str]:
+    valid_commands: list[str] = []
+    for cmd in raw_commands:
+        tokens = cmd.strip().split()
+        if tokens[:3] in (["uv", "run", "pytest"], ["python", "-m", "pytest"]):
+            prefix, args = tokens[:3], tokens[3:]
+        elif tokens[:1] == ["pytest"]:
+            prefix, args = tokens[:1], tokens[1:]
+        else:
+            continue
+
+        clean_args = [
+            arg.replace("\\", "/")
+            for arg in args
+            if arg in _ALLOWED_PYTEST_FLAGS
+            or (
+                _TEST_PATH_RE.fullmatch(arg.replace("\\", "/"))
+                and ".." not in arg.replace("\\", "/").split("/")
+            )
+        ]
+        if any(not a.startswith("-") for a in clean_args):
+            valid_commands.append(" ".join([*prefix, *clean_args]))
+
+    if valid_commands:
+        return valid_commands
+
+    discovered_tests = sorted(
+        p.replace("\\", "/")
+        for p in inspected_paths
+        if p.replace("\\", "/").startswith("tests/")
+        and p.endswith(".py")
+    )
+    if discovered_tests:
+        return [f"python -m pytest -q {' '.join(discovered_tests[:5])}"]
+
+    return []
+
 
 def create_patch_preparation_node(patch_preparation_service):
     """Create a node that validates and fingerprints coder-proposed changes.
 
     The node only prepares patch data. It never applies changes to the sandbox.
     """
-
 
     def prepare_patch_node(state: ForgeAgentState) -> dict:
         if state.get("status") == "failed":
@@ -734,13 +837,25 @@ def create_patch_preparation_node(patch_preparation_service):
             }
             allowed_paths = inspected_paths | authorized_new_paths
 
+            updated_code_response = (
+                code_response.model_copy(
+                    update={"changes": result.normalized_changes}
+                )
+                if result.normalized_changes
+                else code_response
+            )
+
             return {
+                "code_changes": updated_code_response.model_dump(mode="json"),
                 "patch": result.patch,
                 "patch_sha256": result.patch_sha256,
                 "changed_files": result.changed_files,
                 "allowed_paths": sorted(allowed_paths),
                 "patch_summary": result.summary,
-                "tests_to_run": result.tests_to_run,
+                "tests_to_run": _normalize_tests_to_run(
+                    result.tests_to_run,
+                    inspected_paths,
+                ),
                 "patch_risks": result.risks,
                 "status": "patch_prepared",
                 "error": "",
@@ -759,4 +874,3 @@ def create_patch_preparation_node(patch_preparation_service):
             }
 
     return prepare_patch_node
-

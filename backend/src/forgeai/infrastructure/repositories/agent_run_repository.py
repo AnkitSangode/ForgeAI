@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from forgeai.domain.agent_run import AgentRun, AgentRunStatus
@@ -93,7 +93,6 @@ class SQLAlchemyAgentRunRepository(AgentRunRepository):
             lease_expires_at=model.lease_expires_at,
         )
 
-
     def get_by_id_for_update(self, run_id: UUID) -> AgentRun | None:
         statement = (
             select(AgentRunModel)
@@ -110,10 +109,15 @@ class SQLAlchemyAgentRunRepository(AgentRunRepository):
             select(AgentRunModel)
             .where(
                 AgentRunModel.status.in_(["pending", "running"]),
-                AgentRunModel.lease_expires_at.is_not(None),
-                AgentRunModel.lease_expires_at <= now,
+                or_(
+                    AgentRunModel.lease_expires_at.is_(None),
+                    AgentRunModel.lease_expires_at <= now,
+                ),
             )
-            .order_by(AgentRunModel.lease_expires_at.asc())
+            .order_by(
+                AgentRunModel.lease_expires_at.asc().nulls_first(),
+                AgentRunModel.updated_at.asc(),
+            )
         )
 
         models = self.session.scalars(statement).all()

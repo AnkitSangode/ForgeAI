@@ -1,5 +1,4 @@
-
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -8,9 +7,9 @@ class ResearchFinding(BaseModel):
     """A finding verified against an actual repository file."""
 
     file_path: str = Field(min_length=1, max_length=500)
-    evidence: str = Field(min_length=10, max_length=2000)
-    observation: str = Field(min_length=10, max_length=1000)
-    relevance: str = Field(min_length=10, max_length=1000)
+    evidence: str = Field(min_length=10, max_length=400)
+    observation: str = Field(min_length=10, max_length=400)
+    relevance: str = Field(min_length=10, max_length=400)
 
     @model_validator(mode="after")
     def validate_non_blank_fields(self):
@@ -40,31 +39,70 @@ class ExternalResearchResult(BaseModel):
 
 
 class ResearchResponse(BaseModel):
-    summary: str = Field(min_length=10, max_length=2000)
+    summary: str = Field(min_length=10, max_length=500)
 
     findings: list[ResearchFinding] = Field(
         min_length=1,
-        max_length=20,
+        max_length=3,
     )
 
     files_inspected: list[str] = Field(
         min_length=1,
-        max_length=20,
+        max_length=10,
     )
 
     root_cause_hypothesis: str = Field(
         min_length=10,
-        max_length=2000,
+        max_length=500,
     )
 
     confidence: Literal["low", "medium", "high"]
 
     remaining_questions: list[str] = Field(
         default_factory=list,
-        max_length=10,
+        max_length=3,
     )
 
     external_research: ExternalResearchResult | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_research_fields(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+
+        normalized = dict(data)
+
+        if isinstance(normalized.get("findings"), list):
+            normalized["findings"] = normalized["findings"][:3]
+
+        if isinstance(normalized.get("remaining_questions"), list):
+            normalized["remaining_questions"] = [
+                q.strip()
+                for q in normalized["remaining_questions"]
+                if isinstance(q, str) and q.strip()
+            ][:3]
+
+        if isinstance(normalized.get("files_inspected"), list):
+            seen: set[str] = set()
+            deduped: list[str] = []
+            for path in normalized["files_inspected"]:
+                if isinstance(path, str) and path.strip() and path not in seen:
+                    seen.add(path)
+                    deduped.append(path)
+
+            if isinstance(normalized.get("findings"), list):
+                for finding in normalized["findings"]:
+                    if isinstance(finding, dict):
+                        fp = finding.get("file_path")
+                        if isinstance(fp, str) and fp.strip() and fp not in seen:
+                            seen.add(fp)
+                            deduped.append(fp)
+
+            if deduped:
+                normalized["files_inspected"] = deduped[:10]
+
+        return normalized
 
     @model_validator(mode="after")
     def validate_research_output(self):
