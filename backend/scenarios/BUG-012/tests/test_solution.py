@@ -1,6 +1,7 @@
 import pytest
 from solution import apply_updates
 
+
 def test_returns_updated_copy():
     original = {"a": 1}
     result = apply_updates(original, {"b": 2})

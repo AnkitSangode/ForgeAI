@@ -1,6 +1,7 @@
 import pytest
 from solution import retry_delay
 
+
 def test_exponential_backoff():
     assert retry_delay(1) == 0.5
     assert retry_delay(2) == 1.0

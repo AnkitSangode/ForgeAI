@@ -21,3 +21,5 @@ class AgentRun:
     status: AgentRunStatus
     created_at: datetime
     updated_at: datetime
+    lease_owner: str | None = None
+    lease_expires_at: datetime | None = None

@@ -1,6 +1,7 @@
 import pytest
 from solution import paginate
 
+
 def test_pagination_slice():
     assert paginate(list(range(10)), 3, 2) == [2, 3, 4]
 

@@ -31,27 +31,48 @@ function TaskDetailsContent() {
 
   const refreshRun = useCallback(async (runId: string) => {
     const latest = await api.getRun(runId);
-    setRun(latest);
+    setRun((current) => {
+      if (current && current.id !== runId) {
+        return current;
+      }
+
+      // Do not overwrite a newer response with an older one.
+      if (
+        current &&
+        new Date(latest.updated_at).getTime() <
+          new Date(current.updated_at).getTime()
+      ) {
+        return current;
+      }
+
+      return latest;
+    });
+
     return latest;
   }, []);
 
   useEffect(() => {
     let cancelled = false;
 
-    Promise.all([
-      api.getTask(params.taskId),
-      api.listRuns(params.taskId),
-    ])
-      .then(([loadedTask, runs]) => {
+    async function loadTaskDetails() {
+      try {
+        const [loadedTask, runs] = await Promise.all([
+          api.getTask(params.taskId),
+          api.listRuns(params.taskId),
+        ]);
+
         if (cancelled) return;
 
         setTask(loadedTask);
 
-        if (runs.length) {
-          setRun(runs[0]);
+        if (runs.length > 0) {
+          const latestRun = await api.getRun(runs[0].id);
+
+          if (!cancelled) {
+            setRun(latestRun);
+          }
         }
-      })
-      .catch((err) => {
+      } catch (err) {
         if (!cancelled) {
           setError(
             err instanceof Error
@@ -59,39 +80,61 @@ function TaskDetailsContent() {
               : "Unable to load task."
           );
         }
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) {
           setLoading(false);
         }
-      });
+      }
+    }
+
+    void loadTaskDetails();
 
     return () => {
       cancelled = true;
     };
   }, [params.taskId]);
 
+  const runId = run?.id;
+  const runStatus = run?.status.toLowerCase();
+
   useEffect(() => {
     if (
-      !run ||
-      terminal.includes(run.status.toLowerCase()) ||
-      run.status.toLowerCase() === "awaiting_approval"
+      !runId ||
+      !runStatus ||
+      terminal.includes(runStatus) ||
+      runStatus === "awaiting_approval"
     ) {
       return;
     }
 
-    const timer = window.setInterval(() => {
-      refreshRun(run.id).catch((err) => {
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Unable to refresh run."
-        );
-      });
+    let cancelled = false;
+    let refreshing = false;
+
+    const timer = window.setInterval(async () => {
+      if (cancelled || refreshing) return;
+
+      refreshing = true;
+
+      try {
+        await refreshRun(runId);
+      } catch (err) {
+        if (!cancelled) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Unable to refresh run."
+          );
+        }
+      } finally {
+        refreshing = false;
+      }
     }, 3000);
 
-    return () => window.clearInterval(timer);
-  }, [run, refreshRun]);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [runId, runStatus, refreshRun]);
 
   async function executeTask() {
     setError("");

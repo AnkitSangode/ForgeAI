@@ -1,6 +1,7 @@
 import pytest
 from solution import safe_divide
 
+
 def test_normal_division():
     assert safe_divide(8, 2) == 4
 

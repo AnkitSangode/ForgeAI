@@ -1,6 +1,7 @@
 import pytest
 from solution import normalize_email
 
+
 def test_normalizes_email():
     assert normalize_email("  Alice@Example.COM  ") == "alice@example.com"
 

@@ -1,6 +1,7 @@
 import pytest
 from solution import use_resource
 
+
 class Resource:
     def __init__(self):
         self.close_calls = 0

@@ -12,8 +12,8 @@ from forgeai.api.schemas.auth import (
 )
 from forgeai.application.auth_service import (
     AuthenticationError,
-    DuplicateEmailError,
     AuthService,
+    DuplicateEmailError,
 )
 from forgeai.infrastructure.models.user import User
 from forgeai.infrastructure.session import get_db

@@ -1,4 +1,5 @@
 import asyncio
+
 from forgeai.agent.coder import CoderAgent
 from forgeai.agent.coder_schema import CoderResponse
 from forgeai.agent.planner import PlannerAgent
@@ -322,6 +323,14 @@ def create_planner_node(planner_agent: PlannerAgent):
             plan = planner_agent.generate_plan(
                 task_description=state["task_description"],
                 repository_context=repository_context,
+            )
+
+            print(
+                "[PLANNER DIAGNOSTICS]",
+                {
+                    "requires_external_research": plan.requires_external_research,
+                    "plan_steps": len(plan.steps),
+                },
             )
 
             return {

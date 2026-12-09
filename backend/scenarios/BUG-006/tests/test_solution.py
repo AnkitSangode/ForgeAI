@@ -1,6 +1,7 @@
 import pytest
 from solution import can_transition
 
+
 @pytest.mark.parametrize("current,target", [
     ("pending", "running"), ("pending", "cancelled"),
     ("running", "succeeded"), ("running", "failed"),

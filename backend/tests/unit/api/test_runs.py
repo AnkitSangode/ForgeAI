@@ -7,19 +7,21 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from forgeai.api.dependencies.auth import get_current_user
 from forgeai.api.runs import determine_run_status, router
 from forgeai.application.agent_run_service import AgentRunService
 from forgeai.application.task_service import TaskNotFoundError, TaskService
 from forgeai.domain.agent_run import AgentRun, AgentRunStatus
 from forgeai.infrastructure.session import get_db
-from forgeai.api.dependencies.auth import get_current_user
 
 
 @pytest.fixture
 def app():
     application = FastAPI()
     application.include_router(router)
+
     application.state.graph = MagicMock()
+    application.state.agent_run_lease_owner = "test-agent-run-owner"
 
     application.state.graph.aget_state = AsyncMock(
         return_value=SimpleNamespace(tasks=[])
@@ -83,6 +85,7 @@ def mock_run_service(sample_run, monkeypatch):
         )
 
     service.update_status.side_effect = update_status
+    service.acquire_execution_lease.return_value = sample_run
 
     monkeypatch.setattr(
         "forgeai.api.runs.AgentRunService",
@@ -178,12 +181,24 @@ def test_start_agent_run_success(
     assert body["thread_id"] == sample_run.thread_id
     assert body["status"] == "pending"
 
+    assert mock_run_service.acquire_execution_lease.call_args_list == [
+    call(
+        mock_run_service.create_run.return_value.id,
+        "test-agent-run-owner",
+    ),
+]
+
     assert mock_run_service.update_status.call_args_list == [
-        call(sample_run.id, AgentRunStatus.RUNNING),
-        call(sample_run.id, AgentRunStatus.AWAITING_APPROVAL),
+        call(
+            mock_run_service.create_run.return_value.id,
+            AgentRunStatus.AWAITING_APPROVAL,
+        ),
     ]
 
-    mock_run_service.create_run.assert_called_once_with(str(sample_task.id))
+    mock_run_service.create_run.assert_called_once_with(
+    str(sample_task.id),
+    lease_owner="test-agent-run-owner",
+)
 
     app.state.graph.ainvoke.assert_awaited_once()
 
@@ -217,9 +232,18 @@ def test_start_agent_run_rejected(
     assert response.status_code == 201
     assert response.json()["status"] == "pending"
 
+    assert mock_run_service.acquire_execution_lease.call_args_list == [
+    call(
+        mock_run_service.create_run.return_value.id,
+        "test-agent-run-owner",
+    ),
+]
+
     assert mock_run_service.update_status.call_args_list == [
-        call(mock_run_service.create_run.return_value.id, AgentRunStatus.RUNNING),
-        call(mock_run_service.create_run.return_value.id, AgentRunStatus.REJECTED),
+        call(
+            mock_run_service.create_run.return_value.id,
+            AgentRunStatus.REJECTED,
+        ),
     ]
 
 
@@ -248,9 +272,18 @@ def test_start_agent_run_graph_failure(
     assert response.status_code == 201
     assert response.json()["status"] == "pending"
 
+    assert mock_run_service.acquire_execution_lease.call_args_list == [
+    call(
+        mock_run_service.create_run.return_value.id,
+        "test-agent-run-owner",
+    ),
+]
+
     assert mock_run_service.update_status.call_args_list == [
-        call(mock_run_service.create_run.return_value.id, AgentRunStatus.RUNNING),
-        call(mock_run_service.create_run.return_value.id, AgentRunStatus.FAILED),
+        call(
+            mock_run_service.create_run.return_value.id,
+            AgentRunStatus.FAILED,
+        ),
     ]
 
 
@@ -311,9 +344,18 @@ def test_start_agent_run_graph_exception(
     assert response.status_code == 201
     assert response.json()["status"] == "pending"
 
+    assert mock_run_service.acquire_execution_lease.call_args_list == [
+    call(
+        mock_run_service.create_run.return_value.id,
+        "test-agent-run-owner",
+    ),
+]
+
     assert mock_run_service.update_status.call_args_list == [
-    call(mock_run_service.create_run.return_value.id, AgentRunStatus.RUNNING),
-    call(mock_run_service.create_run.return_value.id, AgentRunStatus.FAILED),
+        call(
+            mock_run_service.create_run.return_value.id,
+            AgentRunStatus.FAILED,
+        ),
     ]
 
 

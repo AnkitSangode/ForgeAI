@@ -9,18 +9,18 @@ from __future__ import annotations
 
 import inspect
 import logging
+from collections.abc import Callable
 from functools import wraps
-from typing import Any, Callable
+from typing import Any
 
 from opentelemetry import trace
-from opentelemetry.trace import Status, StatusCode
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import (
-    BatchSpanProcessor,
-    SimpleSpanProcessor,
     ConsoleSpanExporter,
+    SimpleSpanProcessor,
 )
+from opentelemetry.trace import Status, StatusCode
 
 logger = logging.getLogger(__name__)
 _provider: TracerProvider | None = None
@@ -52,9 +52,6 @@ def configure_tracing(settings: Any) -> TracerProvider | None:
                 raise ValueError(
                     "OTEL_EXPORTER=otlp requires OTEL_EXPORTER_OTLP_ENDPOINT."
                 )
-            from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
-                OTLPSpanExporter,
-            )
 
             provider.add_span_processor(
                 SimpleSpanProcessor(ConsoleSpanExporter())

@@ -1,6 +1,7 @@
 import pytest
 from solution import truncate_text
 
+
 def test_truncates_unicode_without_encoding_corruption():
     assert truncate_text("नमस्ते世界", 6) == "नमस्ते"
 

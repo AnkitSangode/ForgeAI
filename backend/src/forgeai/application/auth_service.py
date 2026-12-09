@@ -2,8 +2,8 @@ from sqlalchemy.orm import Session
 
 from forgeai.core.security import (
     create_access_token,
-    verify_password,
     hash_password,
+    verify_password,
 )
 from forgeai.infrastructure.models.user import User
 from forgeai.infrastructure.repositories.user_repository import UserRepository

@@ -13,7 +13,6 @@ from forgeai.application.patch_approval_service import (
 from forgeai.domain.agent_run import AgentRun, AgentRunStatus
 from forgeai.domain.patch_approval import ApprovalStatus, PatchApproval
 
-
 VALID_PATCH_SHA256 = "a" * 64
 DIFFERENT_PATCH_SHA256 = "b" * 64
 

@@ -1,6 +1,12 @@
+import asyncio
 import os
 from collections.abc import Generator
 from pathlib import Path
+from uuid import uuid4
+
+if os.name == "nt":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
 
 import pytest
 from dotenv import dotenv_values
@@ -9,10 +15,12 @@ from sqlalchemy import create_engine, delete
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
+from forgeai import main
+from forgeai.core.security import create_access_token
 from forgeai.infrastructure.base import Base
 from forgeai.infrastructure.models import Task
+from forgeai.infrastructure.models.user import User
 from forgeai.infrastructure.session import get_db
-from forgeai.main import app
 
 
 def get_test_database_url() -> str:
@@ -66,16 +74,48 @@ def db_session(test_engine) -> Generator[Session, None, None]:
     finally:
         session.rollback()
         session.execute(delete(Task))
+        session.execute(delete(User))
         session.commit()
         session.close()
+@pytest.fixture
+def auth_headers(db_session: Session) -> dict[str, str]:
+    user = User(
+        email=f"test-{uuid4()}@forgeai.local",
+        password_hash="test-password-hash",
+    )
 
+    db_session.add(user)
+    db_session.commit()
+    db_session.refresh(user)
+
+    token = create_access_token(str(user.id))
+
+    return {
+        "Authorization": f"Bearer {token}",
+    }
 
 @pytest.fixture
-def client(db_session: Session) -> Generator[TestClient, None, None]:
+def client(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Generator[TestClient, None, None]:
     def override_get_db() -> Generator[Session, None, None]:
         yield db_session
 
+    app = main.app
+
+    # Use the dedicated test database for the LangGraph checkpoint pool.
+    monkeypatch.setattr(
+        main.settings,
+        "database_url",
+        get_test_database_url(),
+    )
+
+    # External MCP processes are not required for API integration tests.
+    monkeypatch.setattr(main.settings, "mcp_enabled", False)
+
     app.dependency_overrides[get_db] = override_get_db
+    app.state.agent_run_lease_owner = "test-agent-run-owner"
 
     try:
         with TestClient(app) as test_client:

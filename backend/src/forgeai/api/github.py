@@ -1,8 +1,6 @@
 
 import httpx
-
 from fastapi import APIRouter, HTTPException, Query, Request
-
 
 router = APIRouter(
     prefix="/api/v1/integrations/github",

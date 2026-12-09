@@ -1,6 +1,7 @@
 import pytest
 from solution import is_retryable_status
 
+
 @pytest.mark.parametrize("status", [408, 425, 429, 500, 502, 599])
 def test_retryable(status):
     assert is_retryable_status(status) is True

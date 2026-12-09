@@ -1,12 +1,13 @@
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
 from forgeai.application.agent_run_service import (
+    AgentRunLeaseError,
     AgentRunNotFoundError,
     AgentRunService,
     InvalidAgentRunTransitionError,
@@ -108,6 +109,7 @@ class TestUpdateStatus:
             (AgentRunStatus.RUNNING, AgentRunStatus.AWAITING_APPROVAL),
             (AgentRunStatus.RUNNING, AgentRunStatus.REJECTED),
             (AgentRunStatus.RUNNING, AgentRunStatus.FAILED),
+            (AgentRunStatus.RUNNING, AgentRunStatus.SUCCEEDED),
             (AgentRunStatus.AWAITING_APPROVAL, AgentRunStatus.EXECUTING),
             (AgentRunStatus.AWAITING_APPROVAL, AgentRunStatus.REJECTED),
             (AgentRunStatus.AWAITING_APPROVAL, AgentRunStatus.FAILED),
@@ -146,7 +148,6 @@ class TestUpdateStatus:
             (AgentRunStatus.PENDING, AgentRunStatus.EXECUTING),
             (AgentRunStatus.PENDING, AgentRunStatus.SUCCEEDED),
             (AgentRunStatus.RUNNING, AgentRunStatus.EXECUTING),
-            (AgentRunStatus.RUNNING, AgentRunStatus.SUCCEEDED),
             (AgentRunStatus.AWAITING_APPROVAL, AgentRunStatus.RUNNING),
             (AgentRunStatus.AWAITING_APPROVAL, AgentRunStatus.SUCCEEDED),
             (AgentRunStatus.EXECUTING, AgentRunStatus.RUNNING),
@@ -260,4 +261,226 @@ class TestUpdateStatus:
             )
 
         session.rollback.assert_called_once()
+        session.commit.assert_not_called()
+
+class TestExecutionLeases:
+
+    def test_acquire_execution_lease_success(
+        self,
+        service,
+        repository,
+        session,
+        existing_run,
+    ):
+        now = datetime.now(UTC)
+        lease_owner = "worker-1"
+
+        run = replace(
+            existing_run,
+            status=AgentRunStatus.PENDING,
+            lease_owner=lease_owner,
+            lease_expires_at=now + timedelta(seconds=60),
+        )
+        repository.get_by_id_for_update.return_value = run
+
+        result = service.acquire_execution_lease(
+            run.id,
+            lease_owner,
+        )
+
+        assert result.status == AgentRunStatus.RUNNING
+        assert result.lease_owner == lease_owner
+        assert result.lease_expires_at > now
+
+        repository.get_by_id_for_update.assert_called_once_with(UUID(run.id))
+        repository.update.assert_called_once()
+        session.commit.assert_called_once()
+        session.rollback.assert_not_called()
+
+    def test_acquire_execution_lease_rejects_wrong_owner(
+        self,
+        service,
+        repository,
+        session,
+        existing_run,
+    ):
+        now = datetime.now(UTC)
+
+        run = replace(
+            existing_run,
+            lease_owner="worker-1",
+            lease_expires_at=now + timedelta(seconds=60),
+        )
+        repository.get_by_id_for_update.return_value = run
+
+        with pytest.raises(AgentRunLeaseError):
+            service.acquire_execution_lease(
+                run.id,
+                "worker-2",
+            )
+
+        repository.update.assert_not_called()
+        session.commit.assert_not_called()
+        session.rollback.assert_called_once()
+
+    def test_acquire_execution_lease_rejects_expired_lease(
+        self,
+        service,
+        repository,
+        session,
+        existing_run,
+    ):
+        now = datetime.now(UTC)
+
+        run = replace(
+            existing_run,
+            lease_owner="worker-1",
+            lease_expires_at=now - timedelta(seconds=1),
+        )
+        repository.get_by_id_for_update.return_value = run
+
+        with pytest.raises(AgentRunLeaseError):
+            service.acquire_execution_lease(
+                run.id,
+                "worker-1",
+            )
+
+        repository.update.assert_not_called()
+        session.commit.assert_not_called()
+        session.rollback.assert_called_once()
+
+    def test_renew_execution_lease_success(
+        self,
+        service,
+        repository,
+        session,
+        existing_run,
+    ):
+        now = datetime.now(UTC)
+        lease_owner = "worker-1"
+
+        run = replace(
+            existing_run,
+            status=AgentRunStatus.RUNNING,
+            lease_owner=lease_owner,
+            lease_expires_at=now + timedelta(seconds=30),
+        )
+        repository.get_by_id_for_update.return_value = run
+
+        result = service.renew_execution_lease(
+            run.id,
+            lease_owner,
+        )
+
+        assert result is True
+
+        updated_run = repository.update.call_args.args[0]
+        assert updated_run.lease_owner == lease_owner
+        assert updated_run.lease_expires_at > run.lease_expires_at
+
+        session.commit.assert_called_once()
+        session.rollback.assert_not_called()
+
+    def test_renew_execution_lease_rejects_expired_lease(
+        self,
+        service,
+        repository,
+        session,
+        existing_run,
+    ):
+        now = datetime.now(UTC)
+
+        run = replace(
+            existing_run,
+            status=AgentRunStatus.RUNNING,
+            lease_owner="worker-1",
+            lease_expires_at=now - timedelta(seconds=1),
+        )
+        repository.get_by_id_for_update.return_value = run
+
+        result = service.renew_execution_lease(
+            run.id,
+            "worker-1",
+        )
+
+        assert result is False
+
+        repository.update.assert_not_called()
+        session.commit.assert_not_called()
+        session.rollback.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "initial_status",
+        [
+            AgentRunStatus.PENDING,
+            AgentRunStatus.RUNNING,
+        ],
+    )
+    def test_recover_expired_lease(
+        self,
+        service,
+        repository,
+        session,
+        existing_run,
+        initial_status,
+    ):
+        now = datetime.now(UTC)
+
+        run = replace(
+            existing_run,
+            status=initial_status,
+            lease_owner="worker-1",
+            lease_expires_at=now - timedelta(seconds=10),
+        )
+
+        repository.list_expired_leases.return_value = [run]
+        repository.get_by_id_for_update.return_value = run
+
+        recovered_count = service.recover_expired_leases(now=now)
+
+        assert recovered_count == 1
+
+        updated_run = repository.update.call_args.args[0]
+        assert updated_run.status == AgentRunStatus.FAILED
+        assert updated_run.lease_owner is None
+        assert updated_run.lease_expires_at is None
+
+        repository.list_expired_leases.assert_called_once_with(now)
+        session.commit.assert_called_once()
+        session.rollback.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "current_status",
+        [
+            AgentRunStatus.AWAITING_APPROVAL,
+            AgentRunStatus.EXECUTING,
+        ],
+    )
+    def test_recovery_does_not_change_approval_or_execution_runs(
+        self,
+        service,
+        repository,
+        session,
+        existing_run,
+        current_status,
+    ):
+        now = datetime.now(UTC)
+
+        run = replace(
+            existing_run,
+            status=current_status,
+            lease_owner="worker-1",
+            lease_expires_at=now - timedelta(seconds=10),
+        )
+
+        # Simulate a candidate returned by the repository.
+        # The service must recheck the status before recovering it.
+        repository.list_expired_leases.return_value = [run]
+        repository.get_by_id_for_update.return_value = run
+
+        recovered_count = service.recover_expired_leases(now=now)
+
+        assert recovered_count == 0
+
+        repository.update.assert_not_called()
         session.commit.assert_not_called()

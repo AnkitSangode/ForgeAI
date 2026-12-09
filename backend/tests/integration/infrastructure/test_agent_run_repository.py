@@ -68,7 +68,7 @@ def test_get_by_id_returns_agent_run(
     repository.create(sample_run)
     db_session.commit()
 
-    result = repository.get_by_id(__import__("uuid").UUID(sample_run.id))
+    result = repository.get_by_id(UUID(sample_run.id))
 
     assert result is not None
     assert result.id == sample_run.id
@@ -128,7 +128,7 @@ def test_update_agent_run_persists_status(
     repository.update(updated_run)
     db_session.commit()
 
-    result = repository.get_by_id(__import__("uuid").UUID(sample_run.id))
+    result = repository.get_by_id(UUID(sample_run.id))
 
     assert result is not None
     assert result.status == AgentRunStatus.RUNNING
@@ -141,3 +141,122 @@ def test_update_missing_agent_run_raises_error(
 ) -> None:
     with pytest.raises(ValueError, match="Agent run does not exist"):
         repository.update(sample_run)
+
+def test_list_expired_leases_returns_only_expired_pending_and_running_runs(
+    db_session: Session,
+    repository: SQLAlchemyAgentRunRepository,
+    sample_run: AgentRun,
+) -> None:
+    now = datetime.now(UTC)
+
+    test_runs = [
+        # Expired PENDING run: should be returned.
+        (
+            AgentRunStatus.PENDING,
+            now - timedelta(minutes=2),
+            "expired-pending",
+        ),
+        # Expired RUNNING run: should be returned.
+        (
+            AgentRunStatus.RUNNING,
+            now - timedelta(minutes=1),
+            "expired-running",
+        ),
+        # Future PENDING lease: should not be returned.
+        (
+            AgentRunStatus.PENDING,
+            now + timedelta(minutes=5),
+            "future-pending",
+        ),
+        # AWAITING_APPROVAL: should not be returned.
+        (
+            AgentRunStatus.AWAITING_APPROVAL,
+            now - timedelta(minutes=3),
+            "approval",
+        ),
+        # EXECUTING: should not be returned.
+        (
+            AgentRunStatus.EXECUTING,
+            now - timedelta(minutes=4),
+            "executing",
+        ),
+    ]
+
+    expected_ids = []
+
+    for run_status, lease_expiry, _ in test_runs:
+        run = AgentRun(
+            id=str(uuid4()),
+            task_id=sample_run.task_id,
+            thread_id=str(uuid4()),
+            status=run_status,
+            created_at=now,
+            updated_at=now,
+            lease_owner="test-worker",
+            lease_expires_at=lease_expiry,
+        )
+
+        repository.create(run)
+
+        if run_status in {
+            AgentRunStatus.PENDING,
+            AgentRunStatus.RUNNING,
+        } and lease_expiry <= now:
+            expected_ids.append(run.id)
+
+    # Also create a PENDING run without a lease expiration.
+    run_without_lease = AgentRun(
+        id=str(uuid4()),
+        task_id=sample_run.task_id,
+        thread_id=str(uuid4()),
+        status=AgentRunStatus.PENDING,
+        created_at=now,
+        updated_at=now,
+        lease_owner=None,
+        lease_expires_at=None,
+    )
+
+    repository.create(run_without_lease)
+
+    db_session.commit()
+
+    expired_runs = repository.list_expired_leases(now)
+
+    actual_ids = [run.id for run in expired_runs]
+
+    assert set(actual_ids) == set(expected_ids)
+    assert len(actual_ids) == 2
+
+    assert all(
+        run.status in {
+            AgentRunStatus.PENDING,
+            AgentRunStatus.RUNNING,
+        }
+        for run in expired_runs
+    )
+
+
+def test_list_expired_leases_returns_empty_when_no_expired_leases(
+    db_session: Session,
+    repository: SQLAlchemyAgentRunRepository,
+    sample_run: AgentRun,
+) -> None:
+    now = datetime.now(UTC)
+
+    run = AgentRun(
+        id=sample_run.id,
+        task_id=sample_run.task_id,
+        thread_id=sample_run.thread_id,
+        status=AgentRunStatus.PENDING,
+        created_at=now,
+        updated_at=now,
+        lease_owner="test-worker",
+        lease_expires_at=now + timedelta(minutes=5),
+    )
+
+    repository.create(run)
+    db_session.commit()
+
+    result = repository.list_expired_leases(now)
+
+    assert result == []

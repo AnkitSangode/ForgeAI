@@ -1,6 +1,7 @@
 import pytest
 from solution import require_config
 
+
 def test_returns_copy_when_complete():
     config = {"DATABASE_URL": "postgres://example", "JWT_SECRET": "not-empty"}
     result = require_config(config, ["DATABASE_URL", "JWT_SECRET"])

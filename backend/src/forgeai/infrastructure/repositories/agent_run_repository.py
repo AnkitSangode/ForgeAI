@@ -1,3 +1,6 @@
+from __future__ import annotations
+
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import select
@@ -22,6 +25,8 @@ class SQLAlchemyAgentRunRepository(AgentRunRepository):
             status=run.status.value,
             created_at=run.created_at,
             updated_at=run.updated_at,
+            lease_owner=run.lease_owner,
+            lease_expires_at=run.lease_expires_at,
         )
 
         self.session.add(model)
@@ -68,6 +73,8 @@ class SQLAlchemyAgentRunRepository(AgentRunRepository):
         model.status = run.status.value
         model.thread_id = run.thread_id
         model.updated_at = run.updated_at
+        model.lease_owner = run.lease_owner
+        model.lease_expires_at = run.lease_expires_at
 
         self.session.flush()
 
@@ -82,6 +89,8 @@ class SQLAlchemyAgentRunRepository(AgentRunRepository):
             status=AgentRunStatus(model.status),
             created_at=model.created_at,
             updated_at=model.updated_at,
+            lease_owner=model.lease_owner,
+            lease_expires_at=model.lease_expires_at,
         )
 
 
@@ -95,3 +104,18 @@ class SQLAlchemyAgentRunRepository(AgentRunRepository):
         model = self.session.scalar(statement)
 
         return self._to_domain(model) if model else None
+
+    def list_expired_leases(self, now: datetime) -> list[AgentRun]:
+        statement = (
+            select(AgentRunModel)
+            .where(
+                AgentRunModel.status.in_(["pending", "running"]),
+                AgentRunModel.lease_expires_at.is_not(None),
+                AgentRunModel.lease_expires_at <= now,
+            )
+            .order_by(AgentRunModel.lease_expires_at.asc())
+        )
+
+        models = self.session.scalars(statement).all()
+
+        return [self._to_domain(model) for model in models]

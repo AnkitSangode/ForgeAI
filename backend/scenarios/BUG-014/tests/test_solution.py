@@ -1,5 +1,6 @@
 from solution import redact_secrets
 
+
 def test_redacts_common_secret_fields():
     text = "api_key=abc123 token: xyz password=hunter2"
     result = redact_secrets(text)

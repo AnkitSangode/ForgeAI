@@ -16,7 +16,6 @@ from forgeai.application.mcp.mcp_tool_discovery_service import (
 from forgeai.application.mcp.mcp_tool_policy import MCPToolPolicy
 from forgeai.infrastructure.mcp import MCPClientManager
 
-
 logger = logging.getLogger(__name__)
 
 

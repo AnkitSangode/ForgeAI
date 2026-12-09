@@ -4,10 +4,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from forgeai.api.schemas.task import TaskCreate, TaskRead
 from forgeai.api.dependencies.auth import get_current_user
-from forgeai.infrastructure.models.user import User
+from forgeai.api.schemas.task import TaskCreate, TaskRead
 from forgeai.application.task_service import TaskNotFoundError, TaskService
+from forgeai.infrastructure.models.user import User
 from forgeai.infrastructure.session import get_db
 
 router = APIRouter(prefix="/api/v1/tasks", tags=["tasks"])

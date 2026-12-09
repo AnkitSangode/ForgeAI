@@ -7,6 +7,8 @@ from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
 from psycopg_pool import AsyncConnectionPool
 from sqlalchemy.engine import make_url
 
@@ -15,7 +17,6 @@ from forgeai.agent.graph import build_agent_graph
 from forgeai.agent.planner import PlannerAgent
 from forgeai.agent.researcher import ResearcherAgent
 from forgeai.agent.reviewer import ReviewerAgent
-
 from forgeai.api.approvals import router as approvals_router
 from forgeai.api.auth import router as auth_router
 from forgeai.api.github import router as github_router
@@ -23,7 +24,7 @@ from forgeai.api.health import router as health_router
 from forgeai.api.runs import router as runs_router
 from forgeai.api.runs import runs_collection_router
 from forgeai.api.tasks import router as tasks_router
-
+from forgeai.application.agent_run_service import AgentRunService
 from forgeai.application.approved_patch_execution_worker import (
     ApprovedPatchExecutionWorker,
 )
@@ -42,9 +43,7 @@ from forgeai.application.mcp.mcp_tool_policy import MCPToolPolicy
 from forgeai.application.patch_preparation_service import (
     PatchPreparationService,
 )
-
 from forgeai.core.config import get_settings
-
 from forgeai.execution.file_integrity_verifier import FileIntegrityVerifier
 from forgeai.execution.git_change_verifier import GitChangeVerifier
 from forgeai.execution.git_state_collector import GitStateCollector
@@ -55,28 +54,21 @@ from forgeai.execution.post_application_verifier import (
     PostApplicationVerifier,
 )
 from forgeai.execution.sandbox.e2b_provider import E2BSandboxProvider
-
 from forgeai.infrastructure.github.github_client import GitHubClient
 from forgeai.infrastructure.mcp import MCPClientManager, MCPServerConfig
 from forgeai.infrastructure.mcp.servers.playwright_server_config import (
     create_playwright_server_config,
 )
 from forgeai.infrastructure.session import SessionLocal
-
 from forgeai.llm.llm_service import LLMService
 from forgeai.llm.ollama_provider import OllamaProvider
 from forgeai.llm.openai_provider import OpenAIProvider
-
 from forgeai.services.repository_context_result import (
     RepositoryContextResult,
     RepositoryFileContext,
 )
-
 from forgeai.telemetry.langfuse_client import LangfuseTelemetry
 from forgeai.telemetry.opentelemetry import configure_tracing, shutdown_tracing
-from opentelemetry import trace
-from opentelemetry.trace import Status, StatusCode
-
 
 settings = get_settings()
 configure_tracing(settings)
@@ -390,7 +382,23 @@ async def lifespan(app: FastAPI):
             mcp_max_tool_calls=settings.mcp_max_tool_calls,
         )
 
-        # 11. Expose application resources.
+        # 11. Initialize AgentRun execution ownership.
+        # This ID is unique to this application process.
+        agent_run_lease_owner = f"forgeai-api-{uuid4()}"
+        app.state.agent_run_lease_owner = agent_run_lease_owner
+
+        # Recover runs whose execution leases expired before this
+        # process started.
+        with SessionLocal() as session:
+            recovered_count = AgentRunService(
+                session
+            ).recover_expired_leases()
+
+        print(
+            f"[RUN RECOVERY] Recovered {recovered_count} expired runs.",
+            flush=True,
+        )
+        # 12. Expose application resources.
         app.state.graph = graph
 
         app.state.checkpointer = checkpointer

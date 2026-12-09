@@ -44,6 +44,38 @@ class ResearcherAgent:
             repository_files=repository_files,
         )
 
+        file_sizes = sorted(
+            (
+                (path, len(content))
+                for path, content in repository_files.items()
+            ),
+            key=lambda item: item[1],
+            reverse=True,
+        )
+
+        print(
+            "[RESEARCHER CONTEXT DIAGNOSTICS]",
+            {
+                "file_count": len(repository_files),
+                "repository_chars": sum(
+                    len(content) for content in repository_files.values()
+                ),
+                "prompt_chars": len(prompt),
+                "largest_files": file_sizes[:5],
+            },
+            flush=True,
+        )
+        print(
+            "[RESEARCHER FILE PATHS]",
+            list(repository_files),
+            flush=True,
+        )
+
+        print(
+            "[RESEARCHER PLAN STEPS]",
+            plan.steps,
+            flush=True,
+        )
         response = self._llm_service.generate(
             prompt=prompt,
             response_schema=ResearchResponse,

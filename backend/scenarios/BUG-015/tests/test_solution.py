@@ -1,5 +1,6 @@
 from solution import can_access
 
+
 def test_owner_can_access():
     assert can_access("u1", "u1") is True
 

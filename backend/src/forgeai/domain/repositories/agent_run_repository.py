@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
+from datetime import datetime
 from uuid import UUID
 
 from forgeai.domain.agent_run import AgentRun
@@ -34,4 +37,9 @@ class AgentRunRepository(ABC):
     @abstractmethod
     def get_by_id_for_update(self, run_id: UUID) -> AgentRun | None:
         """Retrieve and lock an agent run for a transactional update."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def list_expired_leases(self, now: datetime) -> list[AgentRun]:
+        """Return pending or running agent runs with expired leases."""
         raise NotImplementedError

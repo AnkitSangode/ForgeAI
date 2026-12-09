@@ -1,5 +1,5 @@
-import pytest
 from solution import safe_average
+
 
 def test_average_values():
     assert safe_average([2, 4, 6]) == 4
