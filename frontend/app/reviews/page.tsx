@@ -17,6 +17,7 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  Terminal,
   XCircle,
 } from "lucide-react";
 
@@ -39,6 +40,14 @@ type ApiCodeChange = {
   explanation: string;
 };
 
+type ApiTestEvidence = {
+  command: string;
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+  timed_out: boolean;
+};
+
 type ApiApprovalItem = {
   approval_id: string;
   task_id: string;
@@ -46,6 +55,9 @@ type ApiApprovalItem = {
   patch_sha256: string;
   status: string;
   run_status: string | null;
+  execution_status: string | null;
+  execution_error: string | null;
+  sandbox_id: string | null;
   approved_by: string | null;
   created_at: string | null;
   decided_at: string | null;
@@ -58,6 +70,7 @@ type ApiApprovalItem = {
   findings: ApiFinding[];
   strengths: string[];
   tests_to_run: string[];
+  test_results: ApiTestEvidence[];
   changes: ApiCodeChange[];
   unified_diff: string;
 };
@@ -88,6 +101,9 @@ type Review = {
   branch: string;
   status: ReviewStatus;
   runStatus: string;
+  executionStatus: string | null;
+  executionError: string | null;
+  sandboxId: string | null;
   time: string;
   summary: string;
   reviewDecision: string | null;
@@ -98,6 +114,7 @@ type Review = {
   findings: Finding[];
   strengths: string[];
   testsToRun: string[];
+  testResults: ApiTestEvidence[];
   changes: ApiCodeChange[];
   unifiedDiff: string;
 };
@@ -365,6 +382,9 @@ function mapApprovalToReview(item: ApiApprovalItem): Review {
     branch: "main",
     status: normalizeStatus(item.status),
     runStatus: item.run_status || "awaiting_approval",
+    executionStatus: item.execution_status,
+    executionError: item.execution_error,
+    sandboxId: item.sandbox_id,
     time: formatRelativeTime(item.created_at),
     summary: item.review_summary || "AI-generated patch ready for human approval.",
     reviewDecision: item.review_decision,
@@ -375,6 +395,7 @@ function mapApprovalToReview(item: ApiApprovalItem): Review {
     findings,
     strengths: item.strengths || [],
     testsToRun: item.tests_to_run || [],
+    testResults: item.test_results || [],
     changes: item.changes || [],
     unifiedDiff: item.unified_diff || "",
   };
@@ -405,7 +426,7 @@ export default function ReviewsPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState<string | null>(null);
 
-  const fetchReviews = useCallback(async () => {
+  const fetchReviews = useCallback(async (): Promise<Review[]> => {
     setLoading(true);
     setErrorMessage(null);
 
@@ -434,10 +455,12 @@ export default function ReviewsPage() {
         if (prev && mapped.some((r) => r.id === prev)) return prev;
         return mapped[0]?.id ?? null;
       });
+      return mapped;
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : "Failed to load code reviews."
       );
+      return [];
     } finally {
       setLoading(false);
     }
@@ -502,22 +525,25 @@ export default function ReviewsPage() {
         );
       }
 
-      const updatedStatus: ReviewStatus =
-        decision === "approve" ? "Approved" : "Rejected";
+      const updated = await fetchReviews();
+      const refreshed = updated.find((r) => r.id === selectedReview.id);
 
-      setReviews((current) =>
-        current.map((r) =>
-          r.id === selectedReview.id ? { ...r, status: updatedStatus } : r
-        )
-      );
-
-      setActionBanner(
-        decision === "approve"
-          ? "Patch approved. The agent workflow has been resumed."
-          : "Patch rejected. The agent run has been marked as rejected."
-      );
-
-      await fetchReviews();
+      if (decision === "reject") {
+        setActionBanner("Patch rejected. The agent run has been marked as rejected.");
+      } else if (refreshed?.executionStatus === "succeeded") {
+        setActionBanner(
+          `Patch applied and verified successfully in sandbox${
+            refreshed.sandboxId ? ` (${refreshed.sandboxId})` : ""
+          }.`
+        );
+      } else if (refreshed?.executionStatus === "failed") {
+        setErrorMessage(
+          refreshed.executionError ||
+            "Patch was approved, but sandbox execution failed."
+        );
+      } else {
+        setActionBanner("Patch approved and queued for sandbox execution.");
+      }
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : "Failed to submit review decision."
@@ -546,7 +572,7 @@ export default function ReviewsPage() {
 
           <div className="flex items-center gap-2">
             <button
-              onClick={fetchReviews}
+              onClick={() => fetchReviews()}
               disabled={loading}
               className="flex items-center gap-2 rounded-lg border border-[#303039] bg-[#111114] px-3 py-2 text-sm text-zinc-300 transition hover:border-zinc-600 hover:text-white disabled:opacity-50"
             >
@@ -661,6 +687,7 @@ export default function ReviewsPage() {
                       setSelectedId(review.id);
                       setActiveFinding(review.findings[0]?.id ?? null);
                       setActionBanner(null);
+                      setErrorMessage(null);
                     }}
                     className={`w-full p-4 text-left transition hover:bg-white/[0.03] ${
                       selectedId === review.id
@@ -684,11 +711,18 @@ export default function ReviewsPage() {
                     </div>
 
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                      <span
-                        className={`rounded-md border px-2 py-1 text-[10px] ${statusStyles[review.status]}`}
-                      >
-                        {review.status}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`rounded-md border px-2 py-1 text-[10px] ${statusStyles[review.status]}`}
+                        >
+                          {review.status}
+                        </span>
+                        {review.executionStatus === "succeeded" && (
+                          <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] text-emerald-300">
+                            Executed
+                          </span>
+                        )}
+                      </div>
                       <span className="text-[11px] text-zinc-600">{review.time}</span>
                     </div>
 
@@ -727,6 +761,19 @@ export default function ReviewsPage() {
                         >
                           {selectedReview.status}
                         </span>
+                        {selectedReview.executionStatus && (
+                          <span
+                            className={`rounded-md border px-2 py-1 text-xs ${
+                              selectedReview.executionStatus === "succeeded"
+                                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                                : selectedReview.executionStatus === "failed"
+                                  ? "border-red-500/30 bg-red-500/10 text-red-300"
+                                  : "border-blue-500/30 bg-blue-500/10 text-blue-300"
+                            }`}
+                          >
+                            Execution: {selectedReview.executionStatus}
+                          </span>
+                        )}
                         {selectedReview.reviewDecision && (
                           <span className="rounded-md border border-zinc-700 bg-zinc-800/70 px-2 py-1 text-xs text-zinc-300">
                             AI Reviewer: {selectedReview.reviewDecision}
@@ -792,6 +839,90 @@ export default function ReviewsPage() {
                     />
                   </div>
                 </section>
+
+                {/* Sandbox Execution & Test Evidence */}
+                {selectedReview.executionStatus && (
+                  <section
+                    className={`dashboard-card rounded-xl border p-5 ${
+                      selectedReview.executionStatus === "succeeded"
+                        ? "border-emerald-500/30 bg-emerald-500/[0.04]"
+                        : selectedReview.executionStatus === "failed"
+                          ? "border-red-500/30 bg-red-500/[0.04]"
+                          : "border-[#27272f] bg-[#111114]"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {selectedReview.executionStatus === "succeeded" ? (
+                          <CheckCircle2 size={18} className="text-emerald-400" />
+                        ) : selectedReview.executionStatus === "failed" ? (
+                          <XCircle size={18} className="text-red-400" />
+                        ) : (
+                          <Loader2 size={18} className="animate-spin text-blue-400" />
+                        )}
+                        <h3 className="text-sm font-semibold text-white">
+                          {selectedReview.executionStatus === "succeeded"
+                            ? "Patch Applied & Verified in Sandbox"
+                            : selectedReview.executionStatus === "failed"
+                              ? "Sandbox Patch Execution Failed"
+                              : `Sandbox Execution: ${selectedReview.executionStatus}`}
+                        </h3>
+                      </div>
+
+                      {selectedReview.sandboxId && (
+                        <span className="rounded-md border border-[#303039] bg-[#09090b] px-2.5 py-1 font-mono text-[11px] text-zinc-400">
+                          Sandbox: {selectedReview.sandboxId}
+                        </span>
+                      )}
+                    </div>
+
+                    {selectedReview.executionError && (
+                      <p className="mt-2 text-xs text-red-300">
+                        {selectedReview.executionError}
+                      </p>
+                    )}
+
+                    {selectedReview.testResults.length > 0 ? (
+                      <div className="mt-4 space-y-3">
+                        {selectedReview.testResults.map((tr, idx) => (
+                          <div
+                            key={idx}
+                            className="overflow-hidden rounded-lg border border-[#303039] bg-[#09090b]"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#27272f] px-3 py-2 text-xs">
+                              <span className="flex items-center gap-1.5 font-mono text-zinc-300">
+                                <Terminal size={13} className="text-violet-400" />
+                                {tr.command}
+                              </span>
+                              <span
+                                className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                                  tr.exit_code === 0
+                                    ? "bg-emerald-500/15 text-emerald-400"
+                                    : "bg-red-500/15 text-red-400"
+                                }`}
+                              >
+                                {tr.exit_code === 0
+                                  ? "PASSED (exit 0)"
+                                  : `FAILED (exit ${tr.exit_code})`}
+                              </span>
+                            </div>
+                            {(tr.stdout || tr.stderr) && (
+                              <pre className="max-h-48 overflow-auto p-3 font-mono text-[11px] leading-5 text-zinc-300">
+                                {tr.stdout || tr.stderr}
+                              </pre>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      selectedReview.executionStatus === "succeeded" && (
+                        <p className="mt-2 text-xs text-zinc-400">
+                          Patch applied and verified via Git & file integrity checks.
+                        </p>
+                      )
+                    )}
+                  </section>
+                )}
 
                 {/* AI findings */}
                 <section className="dashboard-card overflow-hidden rounded-xl border border-[#27272f] bg-[#111114]">

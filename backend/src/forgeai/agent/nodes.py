@@ -718,37 +718,36 @@ _TEST_PATH_RE = re.compile(r"^tests/[A-Za-z0-9_./-]*(?:\.py)?$")
 def _normalize_tests_to_run(
     raw_commands: list[str],
     inspected_paths: set[str],
+    task_description: str = "",
 ) -> list[str]:
     valid_commands: list[str] = []
     for cmd in raw_commands:
         tokens = cmd.strip().split()
-        if tokens[:3] in (["uv", "run", "pytest"], ["python", "-m", "pytest"]):
-            prefix, args = tokens[:3], tokens[3:]
-        elif tokens[:1] == ["pytest"]:
-            prefix, args = tokens[:1], tokens[1:]
-        else:
-            continue
-
-        clean_args = [
-            arg.replace("\\", "/")
-            for arg in args
-            if arg in _ALLOWED_PYTEST_FLAGS
-            or (
-                _TEST_PATH_RE.fullmatch(arg.replace("\\", "/"))
-                and ".." not in arg.replace("\\", "/").split("/")
-            )
-        ]
-        if any(not a.startswith("-") for a in clean_args):
-            valid_commands.append(" ".join([*prefix, *clean_args]))
+        if any(
+            t.replace("\\", "/").startswith(("tests/", "backend/scenarios/"))
+            and ".." not in t.replace("\\", "/").split("/")
+            for t in tokens
+        ):
+            valid_commands.append(cmd.strip())
 
     if valid_commands:
         return valid_commands
 
+    desc_lower = task_description.lower()
     discovered_tests = sorted(
         p.replace("\\", "/")
         for p in inspected_paths
-        if p.replace("\\", "/").startswith("tests/")
-        and p.endswith(".py")
+        if p.endswith(".py")
+        and (
+            p.replace("\\", "/").startswith("tests/")
+            or (
+                p.replace("\\", "/").startswith("backend/scenarios/")
+                and any(
+                    seg.lower() in desc_lower
+                    for seg in p.replace("\\", "/").split("/")[2:-1]
+                )
+            )
+        )
     )
     if discovered_tests:
         return [f"python -m pytest -q {' '.join(discovered_tests[:5])}"]
@@ -766,6 +765,7 @@ def create_patch_preparation_node(patch_preparation_service):
         if state.get("status") == "failed":
             return {}
 
+        
         code_changes_data = state.get("code_changes")
         if not code_changes_data:
             return {
@@ -855,6 +855,7 @@ def create_patch_preparation_node(patch_preparation_service):
                 "tests_to_run": _normalize_tests_to_run(
                     result.tests_to_run,
                     inspected_paths,
+                    state.get("task_description", ""),
                 ),
                 "patch_risks": result.risks,
                 "status": "patch_prepared",

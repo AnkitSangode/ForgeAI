@@ -2,6 +2,7 @@ import asyncio
 import logging
 from typing import Annotated
 from uuid import UUID
+from sqlalchemy import text
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
@@ -274,6 +275,16 @@ async def execute_agent_run(
                 run_id,
                 final_status,
             )
+            task_status = (
+                "completed"
+                if final_status == AgentRunStatus.SUCCEEDED
+                else final_status.value
+            )
+            session.execute(
+                text("UPDATE tasks SET status = :st, updated_at = NOW() WHERE id = :tid"),
+                {"st": task_status, "tid": task_id},
+            )
+            session.commit()
 
     except ExecutionLeaseLostError:
         logger.exception(
@@ -281,6 +292,7 @@ async def execute_agent_run(
             "run_id=%s",
             run_id,
         )
+        
 
     except Exception:
         logger.exception(
@@ -295,6 +307,11 @@ async def execute_agent_run(
                     run_id,
                     AgentRunStatus.FAILED,
                 )
+                session.execute(
+                    text("UPDATE tasks SET status = 'failed', updated_at = NOW() WHERE id = :tid"),
+                    {"tid": task_id},
+                )
+                session.commit()
         except Exception:
             logger.exception(
                 "Failed to persist failed run status. run_id=%s",
@@ -366,6 +383,11 @@ def start_agent_run(
             str(task.id),
             lease_owner=lease_owner,
         )
+        db.execute(
+            text("UPDATE tasks SET status = 'in_progress', updated_at = NOW() WHERE id = :tid"),
+            {"tid": str(task.id)},
+        )
+        db.commit()
         background_tasks.add_task(
             execute_agent_run,
             graph,

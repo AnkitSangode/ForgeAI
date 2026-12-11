@@ -1,4 +1,3 @@
-
 "use client";
 
 import { Suspense, useCallback, useEffect, useState } from "react";
@@ -11,6 +10,7 @@ import {
   CheckCircle2,
   Clock3,
   Code2,
+  ExternalLink,
   Loader2,
   Play,
   RefreshCw,
@@ -29,27 +29,34 @@ function TaskDetailsContent() {
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
 
-  const refreshRun = useCallback(async (runId: string) => {
-    const latest = await api.getRun(runId);
-    setRun((current) => {
-      if (current && current.id !== runId) {
-        return current;
-      }
+  const refreshRun = useCallback(
+    async (runId: string) => {
+      const [latest, latestTask] = await Promise.all([
+        api.getRun(runId),
+        api.getTask(params.taskId),
+      ]);
 
-      // Do not overwrite a newer response with an older one.
-      if (
-        current &&
-        new Date(latest.updated_at).getTime() <
-          new Date(current.updated_at).getTime()
-      ) {
-        return current;
-      }
+      setTask(latestTask);
+      setRun((current) => {
+        if (current && current.id !== runId) {
+          return current;
+        }
+
+        if (
+          current &&
+          new Date(latest.updated_at).getTime() <
+            new Date(current.updated_at).getTime()
+        ) {
+          return current;
+        }
+
+        return latest;
+      });
 
       return latest;
-    });
-
-    return latest;
-  }, []);
+    },
+    [params.taskId]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -143,6 +150,8 @@ function TaskDetailsContent() {
     try {
       const createdRun = await api.startRun(params.taskId);
       setRun(createdRun);
+      const updatedTask = await api.getTask(params.taskId);
+      setTask(updatedTask);
     } catch (err) {
       setError(
         err instanceof Error
@@ -275,7 +284,7 @@ function TaskDetailsContent() {
             </div>
 
             <p className="mt-3 text-sm capitalize text-white">
-              {task.status}
+              {task.status.replaceAll("_", " ")}
             </p>
           </div>
         </section>
@@ -342,10 +351,18 @@ function TaskDetailsContent() {
               )}
 
               {run.status.toLowerCase() === "awaiting_approval" && (
-                <p className="mt-4 text-sm text-amber-300">
-                  Human approval is required. Open Code Reviews
-                  to inspect pending approvals.
-                </p>
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-sm text-amber-300">
+                    Human approval is required before sandbox execution.
+                  </p>
+                  <Link
+                    href="/reviews"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/20"
+                  >
+                    Open Code Reviews
+                    <ExternalLink size={13} />
+                  </Link>
+                </div>
               )}
             </div>
           ) : (

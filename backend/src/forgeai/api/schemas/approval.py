@@ -41,6 +41,14 @@ class CodeChangeRead(BaseModel):
     explanation: str
 
 
+class TestEvidenceRead(BaseModel):
+    command: str
+    exit_code: int
+    stdout: str = ""
+    stderr: str = ""
+    timed_out: bool = False
+
+
 class ApprovalQueueItemRead(BaseModel):
     approval_id: UUID
     task_id: UUID
@@ -48,6 +56,9 @@ class ApprovalQueueItemRead(BaseModel):
     patch_sha256: str
     status: str
     run_status: str | None = None
+    execution_status: str | None = None
+    execution_error: str | None = None
+    sandbox_id: str | None = None
     approved_by: str | None = None
     created_at: datetime | None = None
     decided_at: datetime | None = None
@@ -60,5 +71,6 @@ class ApprovalQueueItemRead(BaseModel):
     findings: list[ReviewFindingRead] = Field(default_factory=list)
     strengths: list[str] = Field(default_factory=list)
     tests_to_run: list[str] = Field(default_factory=list)
+    test_results: list[TestEvidenceRead] = Field(default_factory=list)
     changes: list[CodeChangeRead] = Field(default_factory=list)
     unified_diff: str = ""

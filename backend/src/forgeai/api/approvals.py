@@ -15,6 +15,7 @@ from forgeai.api.schemas.approval import (
     ApprovalRead,
     CodeChangeRead,
     ReviewFindingRead,
+    TestEvidenceRead,
 )
 from forgeai.application.agent_run_service import (
     AgentRunNotFoundError,
@@ -85,7 +86,6 @@ def _extract_checkpoint_review_data(snapshot: Any) -> dict[str, Any]:
     values = getattr(snapshot, "values", None)
     state: dict[str, Any] = values if isinstance(values, dict) else {}
 
-    # Also inspect any pending interrupt payload if present.
     interrupt_payload: dict[str, Any] = {}
     for task in getattr(snapshot, "tasks", None) or ():
         for intr in getattr(task, "interrupts", None) or ():
@@ -168,7 +168,8 @@ def _extract_checkpoint_review_data(snapshot: Any) -> dict[str, Any]:
         patch_text = "\n".join(c.unified_diff for c in changes if c.unified_diff)
 
     tests_to_run = (
-        (review_dict or {}).get("tests_to_run")
+        state.get("tests_to_run")
+        or (review_dict or {}).get("tests_to_run")
         or (coder_dict or {}).get("tests_to_run")
         or []
     )
@@ -196,7 +197,7 @@ async def list_approvals(
     db: Annotated[Session, Depends(get_db)],
     reviewer: Annotated[User, Depends(require_reviewer)],
 ) -> list[ApprovalQueueItemRead]:
-    """List patch approvals enriched with task metadata and AI review artifacts."""
+    """List patch approvals enriched with task metadata, review artifacts, and execution results."""
     rows = db.execute(
         text(
             """
@@ -214,10 +215,15 @@ async def list_approvals(
                 t.description AS task_description,
                 t.repository_url AS repository_url,
                 ar.thread_id AS thread_id,
-                ar.status AS run_status
+                ar.status AS run_status,
+                pe.id AS execution_id,
+                pe.status AS execution_status,
+                pe.error AS execution_error,
+                pe.sandbox_id AS sandbox_id
             FROM patch_approvals pa
             JOIN tasks t ON t.id = pa.task_id
             LEFT JOIN agent_runs ar ON ar.id = pa.agent_run_id
+            LEFT JOIN patch_executions pe ON pe.approval_id = pa.id
             ORDER BY pa.created_at DESC
             """
         )
@@ -247,6 +253,34 @@ async def list_approvals(
             except Exception:
                 pass
 
+        test_results: list[TestEvidenceRead] = []
+        execution_id = row.get("execution_id")
+        if execution_id:
+            try:
+                ev_rows = db.execute(
+                    text(
+                        """
+                        SELECT command, exit_code, stdout, stderr, timed_out
+                        FROM patch_test_evidence
+                        WHERE execution_id = :eid
+                        ORDER BY sequence_number ASC
+                        """
+                    ),
+                    {"eid": str(execution_id)},
+                ).mappings().all()
+                test_results = [
+                    TestEvidenceRead(
+                        command=str(ev["command"]),
+                        exit_code=int(ev["exit_code"]),
+                        stdout=str(ev["stdout"] or ""),
+                        stderr=str(ev["stderr"] or ""),
+                        timed_out=bool(ev["timed_out"]),
+                    )
+                    for ev in ev_rows
+                ]
+            except Exception:
+                pass
+
         items.append(
             ApprovalQueueItemRead(
                 approval_id=row["approval_id"],
@@ -255,6 +289,9 @@ async def list_approvals(
                 patch_sha256=row["patch_sha256"],
                 status=row["status"],
                 run_status=row["run_status"],
+                execution_status=row.get("execution_status"),
+                execution_error=row.get("execution_error"),
+                sandbox_id=row.get("sandbox_id"),
                 approved_by=row["approved_by"],
                 created_at=row["created_at"],
                 decided_at=row["decided_at"],
@@ -262,6 +299,7 @@ async def list_approvals(
                 task_title=row["task_title"],
                 task_description=row["task_description"],
                 repository_url=row["repository_url"],
+                test_results=test_results,
                 **extracted,
             )
         )
@@ -386,6 +424,20 @@ async def decide_approval(
                     f"(current status: {run.status.value})."
                 ),
             )
+
+        final_run = run_service.get_run(run.id)
+        if final_run.status == AgentRunStatus.SUCCEEDED:
+            db.execute(
+                text("UPDATE tasks SET status = 'completed', updated_at = NOW() WHERE id = :tid"),
+                {"tid": str(run.task_id)},
+            )
+            db.commit()
+        elif final_run.status in {AgentRunStatus.FAILED, AgentRunStatus.REJECTED}:
+            db.execute(
+                text("UPDATE tasks SET status = :st, updated_at = NOW() WHERE id = :tid"),
+                {"st": final_run.status.value, "tid": str(run.task_id)},
+            )
+            db.commit()
 
     except PatchApprovalNotFoundError:
         raise HTTPException(

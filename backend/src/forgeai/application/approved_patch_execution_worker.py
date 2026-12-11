@@ -32,7 +32,7 @@ _ALLOWED_PYTEST_FLAGS = {
 
 
 _TEST_PATH_PATTERN = re.compile(
-    r"^tests/[A-Za-z0-9_./-]*(?:\.py)?$"
+    r"^(?:tests|backend/scenarios)/[A-Za-z0-9_./-]*(?:\.py)?$"
 )
 
 
@@ -93,6 +93,7 @@ class ApprovedPatchExecutionWorker:
         evidence_service: Any | None = None,
         test_timeout_seconds: int = MAX_TEST_TIMEOUT_SECONDS,
         total_test_timeout_seconds: int = MAX_TOTAL_TEST_SECONDS,
+        sandbox_timeout_seconds: int = 600,
         terminate_on_success: bool = False,
     ) -> None:
 
@@ -122,7 +123,63 @@ class ApprovedPatchExecutionWorker:
         self.worker_id = worker_id
         self.test_timeout_seconds = test_timeout_seconds
         self.total_test_timeout_seconds = total_test_timeout_seconds
+        self.sandbox_timeout_seconds = sandbox_timeout_seconds
         self.terminate_on_success = terminate_on_success
+
+    def _connect_or_recreate_sandbox(
+        self,
+        *,
+        sandbox_id: str,
+        repository_url: str | None,
+        repository_commit_sha: str | None,
+    ) -> Any:
+        """Reconnect to the existing sandbox, or recreate and re-clone if it expired."""
+        try:
+            return self.sandbox_provider.connect(sandbox_id)
+        except Exception as connect_err:
+            if not repository_url:
+                raise
+
+            logger.warning(
+                "Sandbox %s unavailable (%s); creating replacement sandbox and cloning %s",
+                sandbox_id,
+                connect_err,
+                repository_url,
+            )
+
+            from forgeai.application.repository_clone_service import (
+                RepositoryCloneService,
+            )
+
+            session = self.sandbox_provider.create(self.sandbox_timeout_seconds)
+            try:
+                clone_service = RepositoryCloneService(
+                    sandbox_provider=self.sandbox_provider,
+                )
+                clone_service.clone(
+                    session=session,
+                    repository_url=repository_url,
+                )
+
+                if repository_commit_sha and re.fullmatch(
+                    r"[0-9a-fA-F]{7,40}", repository_commit_sha
+                ):
+                    checkout = self.sandbox_provider.run_command(
+                        session=session,
+                        command=f"git -C repository checkout --detach {repository_commit_sha}",
+                        timeout_seconds=30,
+                    )
+                    if checkout.exit_code != 0:
+                        logger.warning(
+                            "Could not checkout exact commit %s in replacement sandbox: %s",
+                            repository_commit_sha,
+                            checkout.stderr[:300],
+                        )
+
+                return session
+            except Exception:
+                self._terminate_safely(session)
+                raise
 
     def execute(
         self,
@@ -134,14 +191,16 @@ class ApprovedPatchExecutionWorker:
         repository_context_data: dict[str, Any],
         expected_patch_sha256: str,
         tests_to_run: Sequence[str] | None = None,
+        repository_url: str | None = None,
+        repository_commit_sha: str | None = None,
     ) -> ApprovedPatchExecutionResult:
         """
         Execute one approved patch.
 
         The fingerprint is checked against:
 
-          1. The fingerprint supplied by the approval workflow.
-          2. The fingerprint persisted in the execution record.
+        1. The fingerprint supplied by the approval workflow.
+        2. The fingerprint persisted in the execution record.
 
         Only after both checks pass can the execution be claimed.
         """
@@ -155,9 +214,7 @@ class ApprovedPatchExecutionWorker:
         if not expected_patch_sha256:
             raise ValueError("expected_patch_sha256 is required")
 
-        # Build the exact patch that will be applied.
         patch = self.patch_builder.build(changes)
-
         actual_fingerprint = self._sha256(patch)
 
         # Check 1: compare against the approval workflow fingerprint.
@@ -175,15 +232,12 @@ class ApprovedPatchExecutionWorker:
                 "the supplied patch"
             )
 
-        # Validate all commands before claiming the execution.
         validated_commands = self._validate_test_commands(
             tests_to_run or []
         )
 
-        # One attempt ID identifies all test commands in this worker run.
         attempt_id = str(uuid4())
 
-        # Claim is the durable concurrency boundary.
         claim = self.execution_service.claim_execution(
             execution_id=execution_id,
             worker_id=self.worker_id,
@@ -195,23 +249,23 @@ class ApprovedPatchExecutionWorker:
         completion_started = False
 
         try:
-            # Reconnect using the serializable sandbox ID.
-            session = self.sandbox_provider.connect(sandbox_id)
+            session = self._connect_or_recreate_sandbox(
+                sandbox_id=sandbox_id,
+                repository_url=repository_url,
+                repository_commit_sha=repository_commit_sha,
+            )
+            active_sandbox_id = session.sandbox_id
 
-            # Persist sandbox ID immediately so recovery can locate it
-            # even if the worker crashes before completion.
             self.execution_service.start_execution(
                 execution_id=execution_id,
                 claim_token=claim_token,
-                sandbox_id=sandbox_id,
+                sandbox_id=active_sandbox_id,
             )
 
             repository_context = self.repository_context_factory(
                 repository_context_data
             )
 
-            # Apply the patch. PatchApplicationService performs its own
-            # path validation, integrity checks and Git verification.
             application_result = self.patch_application_service.apply(
                 session=session,
                 changes=changes,
@@ -225,8 +279,6 @@ class ApprovedPatchExecutionWorker:
                     or "Patch application failed"
                 )
 
-            # Run validated tests after successful patch application.
-            # Each completed command is persisted before the next command.
             test_results = self._run_tests(
                 session=session,
                 commands=validated_commands,
@@ -255,17 +307,14 @@ class ApprovedPatchExecutionWorker:
                     f"One or more tests failed: {details}"
                 )
 
-            # From this point, a database error may leave the final
-            # transaction outcome uncertain. Do not blindly mark FAILED.
             completion_started = True
 
             self.execution_service.complete_execution(
                 execution_id=execution_id,
                 claim_token=claim_token,
-                sandbox_id=sandbox_id,
+                sandbox_id=active_sandbox_id,
             )
 
-            # Cleanup happens only after success has been persisted.
             if self.terminate_on_success:
                 self._terminate_safely(session)
 
@@ -285,9 +334,6 @@ class ApprovedPatchExecutionWorker:
             )
 
         except Exception as exc:
-
-            # Do not attempt a second state transition if completion
-            # persistence has already started. Reconciliation is required.
             if not completion_started:
                 try:
                     self.execution_service.fail_execution(
@@ -295,7 +341,6 @@ class ApprovedPatchExecutionWorker:
                         claim_token=claim_token,
                         error=str(exc)[:2000],
                     )
-
                 except Exception:
                     logger.exception(
                         "Could not persist failure for execution %s",
@@ -329,7 +374,22 @@ class ApprovedPatchExecutionWorker:
         results: list[TestCommandResult] = []
 
         total_budget = self.total_test_timeout_seconds
-
+        if commands:
+            bootstrap = self.sandbox_provider.run_command(
+                session=session,
+                command=(
+                    "cd repository && ("
+                    "python -m pytest --version >/dev/null 2>&1 || "
+                    "uv pip install --system --quiet pytest >/dev/null 2>&1 || "
+                    "python -m pip install --quiet pytest"
+                    ")"
+                ),
+                timeout_seconds=60,
+            )
+            if bootstrap.exit_code != 0:
+                raise ApprovedPatchExecutionError(
+                    f"Unable to provision pytest in sandbox: {bootstrap.stderr[:500]}"
+                )
         for command in commands:
 
             timeout = min(

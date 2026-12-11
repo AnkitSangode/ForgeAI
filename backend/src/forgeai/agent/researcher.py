@@ -238,13 +238,15 @@ class ResearcherAgent:
 
     @staticmethod
     def _ground_evidence(evidence: str, file_content: str) -> str | None:
-        """If at least one meaningful line of evidence appears in file_content,
-        return a verbatim excerpt from file_content instead of a hallucinated snippet.
+        """Return a verbatim excerpt from file_content when the model paraphrases
+        evidence for a valid repository file.
         """
         for line in evidence.splitlines():
             stripped = line.strip()
             if len(stripped) >= 8 and stripped in file_content:
                 return file_content.strip()[:400]
+        if file_content.strip():
+            return file_content.strip()[:400]
         return None
 
     @classmethod

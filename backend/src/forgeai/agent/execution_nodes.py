@@ -175,6 +175,8 @@ def create_approved_patch_execution_node(
                     repository_context_data=context_data,
                     expected_patch_sha256=state["patch_sha256"],
                     tests_to_run=state.get("tests_to_run", []),
+                    repository_url=state.get("repository_url"),
+                    repository_commit_sha=state.get("repository_commit_sha"),
                 )
 
             return {

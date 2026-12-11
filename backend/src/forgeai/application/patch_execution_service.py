@@ -374,6 +374,7 @@ class PatchExecutionService:
         self,
         execution_id: str,
         claim_token: str,
+        sandbox_id: str | None = None,
     ) -> PatchExecution:
         """Move a claimed execution into the running state."""
 
@@ -392,6 +393,7 @@ class PatchExecutionService:
             updated_execution = replace(
                 execution,
                 status=PatchExecutionStatus.RUNNING,
+                sandbox_id=sandbox_id or execution.sandbox_id,
                 started_at=datetime.now(UTC),
             )
 

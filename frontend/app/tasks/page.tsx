@@ -6,6 +6,23 @@ import DashboardLayout from "@/components/layout/dashboard-layout";
 import { Plus, ListTodo, GitBranch, Clock3, ClipboardList, Loader2 } from "lucide-react";
 import { api, type Task } from "@/lib/api";
 
+function getTaskStatusStyle(status: string): string {
+  const normalized = status.toLowerCase();
+  if (["completed", "succeeded", "success"].includes(normalized)) {
+    return "border border-emerald-500/30 bg-emerald-500/10 text-emerald-300";
+  }
+  if (normalized === "awaiting_approval") {
+    return "border border-amber-500/30 bg-amber-500/10 text-amber-300";
+  }
+  if (["failed", "rejected"].includes(normalized)) {
+    return "border border-red-500/30 bg-red-500/10 text-red-300";
+  }
+  if (["running", "in_progress", "executing"].includes(normalized)) {
+    return "border border-blue-500/30 bg-blue-500/10 text-blue-300";
+  }
+  return "border border-violet-500/20 bg-violet-500/10 text-violet-300";
+}
+
 export default function TasksPage() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
@@ -18,8 +35,14 @@ export default function TasksPage() {
       .finally(() => setLoading(false));
   }, []);
 
-  const active = tasks.filter((task) => ["running", "pending", "in_progress"].includes(task.status.toLowerCase())).length;
-  const completed = tasks.filter((task) => ["completed", "succeeded", "success"].includes(task.status.toLowerCase())).length;
+  const active = tasks.filter((task) =>
+    ["running", "pending", "in_progress", "executing", "awaiting_approval"].includes(
+      task.status.toLowerCase()
+    )
+  ).length;
+  const completed = tasks.filter((task) =>
+    ["completed", "succeeded", "success"].includes(task.status.toLowerCase())
+  ).length;
 
   return (
     <DashboardLayout>
@@ -61,7 +84,11 @@ export default function TasksPage() {
                       <span className="flex items-center gap-2"><Clock3 size={13} />{new Date(task.created_at).toLocaleString()}</span>
                     </div>
                   </div>
-                  <span className="h-fit rounded-md bg-violet-500/10 px-3 py-1.5 text-xs capitalize text-violet-300">{task.status}</span>
+                  <span
+                    className={`h-fit shrink-0 rounded-md px-3 py-1.5 text-xs capitalize ${getTaskStatusStyle(task.status)}`}
+                  >
+                    {task.status.replaceAll("_", " ")}
+                  </span>
                 </div>
               ))}
             </div>

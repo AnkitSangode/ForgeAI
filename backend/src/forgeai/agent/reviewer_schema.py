@@ -71,9 +71,7 @@ class ReviewResponse(BaseModel):
 
         if self.decision == "approved":
             if any(finding.severity in {"critical", "high"} for finding in self.findings):
-                raise ValueError(
-                    "A patch with critical or high severity findings cannot be approved."
-                )
+                self.decision = "changes_requested"
 
         if self.decision == "rejected" and not self.findings:
             raise ValueError("A rejected patch must include at least one finding.")
